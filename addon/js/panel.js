@@ -8,7 +8,7 @@
  */
 
 var EQNUM_PANEL_VERSION = "0.2.9";
-var EQNUM_PANEL_BUILD = 12;
+var EQNUM_PANEL_BUILD = 18;
 var MAX_LOG_LINES = 1500;
 var g_busy = false;
 var g_progText = "";
@@ -47,16 +47,19 @@ function bindDrawer(drawerId, toggleId, storageKey) {
   } catch (e) {}
 }
 
-function propGet(doc, name, def) {
+// 查文档里的自定义属性；不存在返回 null（用于区分“没有设置”和“设置值非法”）
+function propFind(doc, name) {
   try {
     var props = doc.CustomDocumentProperties;
     for (var i = 1; i <= props.Count; i++) {
       var p = props.Item(i);
-      if (String(p.Name) === name) return String(p.Value);
+      if (String(p.Name) === name) return p;
     }
   } catch (e) {}
-  return def;
+  return null;
 }
+
+
 
 function propSet(doc, name, value) {
   try {
@@ -118,7 +121,7 @@ window.EQNUM_PROGRESS = setProgress;
 
 function setBusy(busy, label) {
   g_busy = !!busy;
-  var ids = ["btnCurrent", "btnChapter", "btnRenumber", "btnInsertRef", "btnUpdateRefs", "btnSave", "btnStats"];
+  var ids = ["btnCurrent", "btnChapter", "btnRenumber", "btnInsertRef", "btnUpdateRefs", "btnStats"];
   for (var i = 0; i < ids.length; i++) {
     var el = $(ids[i]);
     if (el) el.disabled = g_busy;
@@ -192,51 +195,119 @@ function refreshStats() {
   }
 }
 
-function loadSettings() {
-  var doc = uiDoc();
-  if (!doc) return;
-
-  var mode = propGet(doc, "EQNUM_MODE", "chapter");
-  var level = propGet(doc, "EQNUM_LEVEL", "1");
-  var start = propGet(doc, "EQNUM_START", "1");
-  var prefix = propGet(doc, "EQNUM_REF_PREFIX", "式");
-  var refresh = propGet(doc, "EQNUM_REFRESH_REFS", "ours");
-
-  $("selMode").value = (mode === "continuous") ? "continuous" : "chapter";
-  $("selLevel").value = (level === "2") ? "2" : "1";
-  $("inpStart").value = String(Number(start) >= 1 ? Number(start) : 1);
-  $("inpRefPrefix").value = prefix;
-  $("selRefreshRefs").value = (refresh === "all" || refresh === "none") ? refresh : "ours";
+// 读取单个设置项：不存在→返回默认值；存在但格式非法→记入 problems，返回默认值
+function readSetting(doc, name, def, valid, problems) {
+  var p = propFind(doc, name);
+  if (!p) return def;
+  var v = "";
+  try { v = String(p.Value); } catch (e) { problems.push(name + "（无法读取）"); return def; }
+  if (!valid(v)) { problems.push(name + "=" + v); return def; }
+  return v;
 }
 
-function saveSettings() {
+function applyDefaults(gap) {
+  $("selMode").value = "chapter";
+  $("selLevel").value = "1";
+  $("inpStart").value = "1";
+  $("inpRefPrefix").value = "式";
+  $("selRefreshRefs").value = "ours";
+  var sel = $("selGap");
+  if (sel) sel.value = "50";
+  window.EQNUM_UI_GAP = (gap >= 0) ? gap : 50;
+}
+
+// 需要用户注意的提示：写日志并展开日志抽屉，避免消息藏在折叠区里
+function notifyUser(msg) {
+  appendLog({ text: msg, level: "err" });
+  try {
+    var d = $("drawerLog");
+    if (d) {
+      d.classList.remove("collapsed");
+      try { localStorage.setItem("EQNUM_DRAWER_LOG", "true"); } catch (e2) {}
+    }
+  } catch (e1) {}
+}
+
+// 从当前文档加载设置；文档里没有的属性用默认值，值格式错误则提示并整体回退默认值
+function loadSettings() {
   var doc = uiDoc();
-  if (!doc) {
-    appendLog({ text: "请先打开文档", level: "err" });
+  if (!doc) { applyDefaults(50); return; }
+
+  var problems = [];
+  var mode = readSetting(doc, "EQNUM_MODE", "chapter",
+    function (v) { return v === "chapter" || v === "continuous"; }, problems);
+  var level = readSetting(doc, "EQNUM_LEVEL", "1",
+    function (v) { return v === "1" || v === "2"; }, problems);
+  var start = readSetting(doc, "EQNUM_START", "1",
+    function (v) { return /^\d+$/.test(v) && Number(v) >= 1; }, problems);
+  var prefix = readSetting(doc, "EQNUM_REF_PREFIX", "式",
+    function (v) { return v.length > 0; }, problems);
+  var refresh = readSetting(doc, "EQNUM_REFRESH_REFS", "ours",
+    function (v) { return v === "all" || v === "ours" || v === "none"; }, problems);
+  var gap = readSetting(doc, "EQNUM_UI_GAP", "50",
+    function (v) { return /^\d+$/.test(v); }, problems);
+
+  if (problems.length > 0) {
+    var msg = "当前文档的编号设置格式有误（" + problems.join("，") + "），已加载默认参数。";
+    notifyUser(msg);
+    applyDefaults(50);
     return;
   }
 
+  $("selMode").value = mode;
+  $("selLevel").value = level;
+  $("inpStart").value = start;
+  $("inpRefPrefix").value = prefix;
+  $("selRefreshRefs").value = refresh;
+
+  var sel = $("selGap");
+  if (sel) {
+    var g = Number(gap);
+    if (!(g >= 0)) g = 50;
+    var found = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (Number(sel.options[i].value) === g) { found = true; break; }
+    }
+    sel.value = found ? String(g) : "50";
+  }
+  window.EQNUM_UI_GAP = currentGap();
+}
+
+// 把界面上的设置写入当前文档（任何一项被修改后立即调用）
+function persistSettings() {
+  var doc = uiDoc();
+  if (!doc) return;
+
   var start = Number($("inpStart").value);
-  if (!(start >= 1)) start = 1;
-  $("inpStart").value = String(start);
+  if (!(start >= 1)) {
+    start = 1;
+    $("inpStart").value = "1";
+  }
+
+  var prefix = String($("inpRefPrefix").value);
+  if (!prefix.length) prefix = "式";  // 空前缀会被判为格式错误，这里回退默认值
 
   var ok = true;
   ok = propSet(doc, "EQNUM_MODE", $("selMode").value) && ok;
   ok = propSet(doc, "EQNUM_LEVEL", $("selLevel").value) && ok;
   ok = propSet(doc, "EQNUM_START", String(start)) && ok;
-  ok = propSet(doc, "EQNUM_REF_PREFIX", $("inpRefPrefix").value) && ok;
+  ok = propSet(doc, "EQNUM_REF_PREFIX", prefix) && ok;
   ok = propSet(doc, "EQNUM_REFRESH_REFS", $("selRefreshRefs").value) && ok;
+  ok = propSet(doc, "EQNUM_UI_GAP", String(currentGap())) && ok;
 
-  if (ok) {
-    appendLog({
-      text: "设置已保存：模式=" + $("selMode").value +
-        "，层级=" + $("selLevel").value +
-        "，起始值=" + start +
-        "，引用前缀=" + $("inpRefPrefix").value +
-        "，刷新引用=" + $("selRefreshRefs").value,
-      level: "info"
-    });
+  if (!ok) appendLog({ text: "设置保存失败", level: "err" });
+}
+
+// 文本输入逐字符触发写入代价太高，停止输入 400ms 后再保存
+var g_persistTimer = null;
+function debouncePersist() {
+  if (g_persistTimer) {
+    try { clearTimeout(g_persistTimer); } catch (e) {}
   }
+  g_persistTimer = setTimeout(function () {
+    g_persistTimer = null;
+    persistSettings();
+  }, 400);
 }
 
 function actionLabel(kind, scope) {
@@ -271,9 +342,31 @@ function uiSettings() {
   return o;
 }
 
+// 与加载项页面共用的运行互斥标记：功能区按钮可能在加载项页面里直接执行任务
+function panelOtherRunning() {
+  try {
+    var v = uiApp().PluginStorage.getItem("EQNUM_RUNNING");
+    if (!v) return false;
+    var ts = Number(v);
+    return ts > 0 && (Date.now() - ts) < 30 * 60 * 1000;
+  } catch (e) { return false; }
+}
+
+function panelClaimRun() {
+  try { uiApp().PluginStorage.setItem("EQNUM_RUNNING", String(Date.now())); } catch (e) {}
+}
+
+function panelReleaseRun() {
+  try { uiApp().PluginStorage.setItem("EQNUM_RUNNING", ""); } catch (e) {}
+}
+
 function runAction(kind, scope) {
   if (g_busy) {
     appendLog({ text: "上一个任务还在执行，请稍候", level: "warn" });
+    return;
+  }
+  if (panelOtherRunning()) {
+    appendLog({ text: "另一个窗口的任务正在执行，请稍候", level: "warn" });
     return;
   }
 
@@ -291,6 +384,7 @@ function runAction(kind, scope) {
   }
 
   var label = actionLabel(kind, scope);
+  panelClaimRun();
   setBusy(true, label);
   setProgress(0, 0, "准备：" + label);
   appendLog({ text: "=== " + label + " 开始 ===", level: "info" });
@@ -303,6 +397,7 @@ function runAction(kind, scope) {
     appendLog({ text: "=== " + label + " 结束 ===", level: "info" });
     window.EQNUM_CANCEL = false;
     window.EQNUM_SETTINGS_OVERRIDE = null;
+    panelReleaseRun();
     setBusy(false);
     // 核心没有上报过任何进度时，给一个结束提示，避免一直停在“准备”
     if (/^准备/.test(g_progText)) setProgress(0, 0, "结束：" + label);
@@ -362,11 +457,6 @@ function bind() {
   bindDrawer("drawerStats",   "toggleStats",   "EQNUM_DRAWER_STATS");
   bindDrawer("drawerLog",     "toggleLog",     "EQNUM_DRAWER_LOG");
 
-  $("btnSave").onclick = function () { saveSettings(); };
-  $("btnReload").onclick = function () {
-    loadSettings();
-    appendLog({ text: "已重新读取文档中的设置", level: "info" });
-  };
   $("btnStats").onclick = function () {
     refreshDocInfo();
     refreshStats();
@@ -391,32 +481,47 @@ function bind() {
   };
 
   $("selGap").onchange = function () {
-    var gap = Number($("selGap").value);
-    window.EQNUM_UI_GAP = gap;
-    try { localStorage.setItem("EQNUM_UI_GAP", String(gap)); } catch (e) {}
-    appendLog({ text: "界面响应间隔：" + gap + " ms", level: "info" });
+    window.EQNUM_UI_GAP = currentGap();
+    persistSettings();
   };
+
+  // 设置项改动后立即写入当前文档，不再需要「保存 / 重新读取」按钮
+  $("selMode").onchange = persistSettings;
+  $("selLevel").onchange = persistSettings;
+  $("selRefreshRefs").onchange = persistSettings;
+  $("inpStart").onchange = persistSettings;
+  $("inpRefPrefix").onchange = persistSettings;
+  $("inpStart").oninput = debouncePersist;
+  $("inpRefPrefix").oninput = debouncePersist;
 }
 
-// 界面响应间隔：每条公式后给 WPS 主线程留出的重绘时间
-function initGapSetting() {
-  var gap = 50;
-  try {
-    var saved = localStorage.getItem("EQNUM_UI_GAP");
-    if (saved !== null && saved !== "") gap = Number(saved);
-  } catch (e) {}
-  if (!(gap >= 0)) gap = 50;
-
+// 当前下拉框选中的界面响应间隔（毫秒）
+function currentGap() {
   var sel = $("selGap");
-  if (sel) {
-    var found = false;
-    for (var i = 0; i < sel.options.length; i++) {
-      if (Number(sel.options[i].value) === gap) { found = true; break; }
-    }
-    if (found) sel.value = String(gap);
-    else sel.value = "50";
+  var gap = sel ? Number(sel.value) : 50;
+  if (!(gap >= 0)) gap = 50;
+  return gap;
+}
+
+// 活动文档切换后重新加载该文档的设置；文档没有设置就用默认值
+var g_docKey = null;
+
+function docKeyOf(doc) {
+  if (!doc) return "";
+  try { return String(doc.FullName || doc.Name || ""); } catch (e) { return ""; }
+}
+
+function syncActiveDoc() {
+  var key = docKeyOf(uiDoc());
+  if (key === g_docKey) return;
+  g_docKey = key;
+
+  loadSettings();
+  refreshDocInfo();
+  refreshStats();
+  if (key) {
+    appendLog({ text: "已载入当前文档的编号设置（无设置或格式错误时使用默认值）", level: "info" });
   }
-  window.EQNUM_UI_GAP = Number(sel ? sel.value : gap);
 }
 
 function init() {
@@ -428,7 +533,7 @@ function init() {
   }
 
   bind();
-  initGapSetting();
+  g_docKey = docKeyOf(uiDoc());
 
   refreshDocInfo();
   loadSettings();
@@ -436,6 +541,7 @@ function init() {
   appendLog({ text: "面板就绪，核心版本见下方日志", level: "info" });
 
   setInterval(pollAction, 700);
+  setInterval(syncActiveDoc, 1000);
 }
 
 init();

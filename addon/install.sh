@@ -70,4 +70,4 @@ print("[install] publish.xml 已更新: %s" % path)
 PY
 
 echo "[install] 已安装到 $TARGET（版本 $VERSION build $BUILD）"
-echo "[install] 重启 WPS 后，功能区「公式编号」按钮会打开右侧任务窗格"
+echo "[install] 重启 WPS 后，功能区「公式编号」各按钮直接执行；「编号设置」打开右侧面板"

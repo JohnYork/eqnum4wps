@@ -104,6 +104,14 @@ function cancelRequested() {
 // 让 WPS 主线程有机会重绘文档：临时打开屏幕更新并停留一小段时间。
 // 间隔由面板设置 window.EQNUM_UI_GAP（毫秒），0 表示不等待。
 function eqnumUiGap() {
+  // 在加载项后台页面执行时（功能区按钮直接调用），计时器可能被挂起，
+  // 这里跳过等待，改用纯微任务推进，保证流程不会卡在 setTimeout 上。
+  var sync = false;
+  try {
+    if (typeof window !== "undefined" && window && window.EQNUM_SYNC) sync = true;
+  } catch (eS) {}
+  if (sync) return Promise.resolve();
+
   var gap = 0;
   try {
     if (typeof window !== "undefined" && window && typeof window.EQNUM_UI_GAP === "number") {
@@ -1857,6 +1865,10 @@ function preparePlainFormula(doc, f) {
   var p2 = f.p;
   if (!p2) return null;
 
+  // 表格建在“下一段开头”，单元格会继承下一段的段落样式；
+  // 若下一段恰好是标题，公式就会被染成标题。先记下公式原段落的样式。
+  var srcStyle = styleName(p2);
+
   // 建表方案的取舍（均经实测）：
   // 1) ConvertToTable("\t")：制表符被 WPS 吸进数学模型，右栏残留裸 m:r，
   //    编号变成数学文字，引用显示为对象，保存后数学区还会吞掉后续正文。
@@ -1927,6 +1939,20 @@ function preparePlainFormula(doc, f) {
   }
   if (omRight > 0) {
     log("WARN", "段 #" + f.para + " 右栏含公式对象，编号可能显示异常");
+  }
+
+  // 恢复左栏段落的原样式：建表位置在下一段开头，WPS 会把下一段的样式带给单元格
+  var styleFix = run(function () {
+    var lp = tbl.Cell(1, 1).Range.Paragraphs.Item(1);
+    if (!srcStyle || srcStyle === "读取失败") return false;
+    if (styleName(lp) === srcStyle) return true;
+    try { lp.Style = srcStyle; return true; } catch (eS1) {}
+    try { lp.Style = "正文"; return true; } catch (eS2) {}
+    try { lp.Style = "Normal"; return true; } catch (eS3) {}
+    return false;
+  });
+  if (styleFix.ok && styleFix.value === false) {
+    log("WARN", "段 #" + f.para + " 左栏段落样式恢复失败（原样式：" + srcStyle + "）");
   }
 
   // 公式进入左栏后再转为显示公式：此处四周没有正文，不会产生软回车粘连
@@ -3329,7 +3355,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-11-26-v44（插段后按插入点定位公式段落，不再信任 OMath.Range；去掉整篇重排）");
+  log("INFO", "EQNUM 版本：2026-12-01-v46（功能区按钮在加载项页面直接执行；后台页面跳过 setTimeout 让步）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();

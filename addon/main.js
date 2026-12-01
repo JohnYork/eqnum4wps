@@ -1,16 +1,21 @@
 /*
  * EQNUM WPS 加载项入口
  *
- * 约定（同官方模板）：index.html 引入 main.js；对象模型走 window.Application。
- * 功能区只负责打开任务窗格并投递动作，真正的编号逻辑在 ui/panel.html 里运行。
+ * 约定（同官方模板）：index.html 引入 shim.js + wps-eqnum.js + main.js；
+ * 对象模型走 window.Application。功能区的执行按钮在本页面直接运行核心逻辑，
+ * 不显示面板；只有「编号设置」显示面板，面板负责设置、统计与日志。
  */
 
 var EQNUM_ADDON_VERSION = "0.2.9";
-var EQNUM_ADDON_BUILD = 12;
+var EQNUM_ADDON_BUILD = 18;
 var g_ribbonUI = null;
 
 // 诊断：每个功能区回调都先 alert 一下，便于定位问题（稳定后关闭）
 var EQNUM_DIAG = false;
+
+// 功能区按钮在本页面直接执行核心逻辑。本页面是后台页面，计时器可能被挂起，
+// 因此让核心跳过 setTimeout 让步，改用微任务推进（见 wps-eqnum.js 的 eqnumUiGap）。
+try { window.EQNUM_SYNC = true; } catch (eSync) {}
 
 // 加载项根目录 URL，用于拼 ShowDialog / CreateTaskPane 的相对路径
 function GetUrlPath() {
@@ -25,7 +30,12 @@ function OnAddinLoad(ribbonUI) {
     g_ribbonUI = ribbonUI;
     try { window.Application.ribbonUI = ribbonUI; } catch (e) {}
     try { window.Application.PluginStorage.setItem("EQNUM_LOADED", EQNUM_ADDON_VERSION + " build " + EQNUM_ADDON_BUILD); } catch (e2) {}
+    // 清掉上次异常退出可能残留的互斥标记与待执行动作
+    try { window.Application.PluginStorage.setItem("EQNUM_RUNNING", ""); } catch (e4) {}
+    try { window.Application.PluginStorage.setItem("EQNUM_ACTION", ""); } catch (e5) {}
     try { console.log("[EQNUM] 加载项已载入，版本 " + EQNUM_ADDON_VERSION + " build " + EQNUM_ADDON_BUILD + "，路径 " + GetUrlPath()); } catch (e3) {}
+    // 加载时就把面板页面建好（隐藏），功能区按钮点下即可执行，不必等第一次显示
+    eqnumPreloadPanel();
   } catch (eAll) {
     try { alert("EQNUM OnAddinLoad 异常：" + eqnumErr(eAll)); } catch (ex) {}
   }
@@ -57,76 +67,185 @@ function eqnumErr(e) {
   return String(e);
 }
 
-// 打开（或显示）任务窗格
-function eqnumShowPanel() {
+// 加载项启动时预创建面板页面（保持隐藏，不显示）。WPS 的 CreateTaskPane 默认不显示，
+// 页面会立即开始加载，功能区按钮点下就能执行。失败时静默跳过，等首次需要再按需创建。
+function eqnumPreloadPanel() {
   try {
     var app = eqnumApp();
-    if (!app) { alert("eqnumShowPanel: window.Application 为空"); return null; }
-
-    var id = null;
-    try { id = app.PluginStorage.getItem("EQNUM_PANEL_ID"); } catch (eP) {}
-
-    if (id) {
-      try {
-        var tp = app.GetTaskPane(id);
-        if (tp) {
-          tp.Visible = true;
-          return tp;
-        }
-      } catch (eG) {
-        try { alert("GetTaskPane(" + id + ") 失败：" + eqnumErr(eG)); } catch (ea) {}
-      }
-    }
+    if (!app) return null;
+    if (eqnumFindPanel()) return null;
 
     var url = GetUrlPath() + "/ui/panel.html";
-    try { console.log("[EQNUM] CreateTaskPane url=" + url); } catch (el) {}
     var pane = app.CreateTaskPane(url);
+    if (!pane) return null;
+
     try { app.PluginStorage.setItem("EQNUM_PANEL_ID", pane.ID); } catch (eS) {}
     try { pane.DockPosition = 2; } catch (eD) {}
-    pane.Visible = true;
+    try { console.log("[EQNUM] 面板已预创建（隐藏）"); } catch (eL) {}
     return pane;
   } catch (eAll) {
-    try { alert("eqnumShowPanel 异常：" + eqnumErr(eAll)); } catch (ex) {}
+    try { console.log("[EQNUM] 预创建面板失败，改为按需创建：" + eqnumErr(eAll)); } catch (eL2) {}
     return null;
   }
 }
 
-// 投递动作给面板，由面板在自己的页面里执行（进度/日志都在面板里）
-function eqnumQueue(action, scope) {
+// 找已创建的任务窗格；没有或已失效时返回 null
+function eqnumFindPanel() {
+  var app = eqnumApp();
+  if (!app) return null;
+  var id = null;
+  try { id = app.PluginStorage.getItem("EQNUM_PANEL_ID"); } catch (eP) {}
+  if (!id) return null;
+  try { return app.GetTaskPane(id) || null; } catch (eG) { return null; }
+}
+
+// 保证面板页面已创建。show=true 时显示面板；show=false 只创建、不改可见性。
+// 面板仅承担界面（设置/统计/日志），执行类按钮由加载项页面直接跑核心逻辑。
+function eqnumEnsurePanel(show) {
   try {
     var app = eqnumApp();
-    if (!app) { alert("eqnumQueue: window.Application 为空"); return; }
-    var payload = JSON.stringify({ action: action, scope: scope || "", ts: Date.now() });
-    try { app.PluginStorage.setItem("EQNUM_ACTION", payload); } catch (e) {
-      alert("无法把操作传给面板：" + eqnumErr(e));
+    if (!app) { alert("eqnumEnsurePanel: window.Application 为空"); return null; }
+
+    var pane = eqnumFindPanel();
+    if (!pane) {
+      var url = GetUrlPath() + "/ui/panel.html";
+      try { console.log("[EQNUM] CreateTaskPane url=" + url); } catch (el) {}
+      pane = app.CreateTaskPane(url);
+      try { app.PluginStorage.setItem("EQNUM_PANEL_ID", pane.ID); } catch (eS) {}
+      try { pane.DockPosition = 2; } catch (eD) {}
     }
-    eqnumShowPanel();
+
+    if (show) pane.Visible = true;
+    return pane;
   } catch (eAll) {
-    try { alert("eqnumQueue 异常：" + eqnumErr(eAll)); } catch (ex) {}
+    try { alert("eqnumEnsurePanel 异常：" + eqnumErr(eAll)); } catch (ex) {}
+    return null;
   }
+}
+
+// 面板是否可见。可见时按钮动作交给面板执行（有进度条、日志与中止按钮）；
+// 不可见时不能投给面板——隐藏面板页的计时器会被挂起，动作不会被执行。
+function eqnumPanelVisible() {
+  var pane = eqnumFindPanel();
+  if (!pane) return false;
+  try { return !!pane.Visible; } catch (e) { return false; }
+}
+
+// 把动作投给可见的面板
+function eqnumQueueToPanel(action, scope) {
+  try {
+    var app = eqnumApp();
+    if (!app) return false;
+    app.PluginStorage.setItem("EQNUM_ACTION",
+      JSON.stringify({ action: action, scope: scope || "", ts: Date.now() }));
+    return true;
+  } catch (e) {
+    try { console.log("[EQNUM] 投递动作失败：" + eqnumErr(e)); } catch (e2) {}
+    return false;
+  }
+}
+
+// 跨页面互斥：面板页与加载项页可能同时发起任务，用 PluginStorage 记一个时间戳
+var EQNUM_RUN_KEY = "EQNUM_RUNNING";
+var EQNUM_RUN_TTL = 30 * 60 * 1000;
+
+function eqnumOtherRunning() {
+  try {
+    var v = eqnumApp().PluginStorage.getItem(EQNUM_RUN_KEY);
+    if (!v) return false;
+    var ts = Number(v);
+    return ts > 0 && (Date.now() - ts) < EQNUM_RUN_TTL;
+  } catch (e) { return false; }
+}
+
+function eqnumClaimRun() {
+  try { eqnumApp().PluginStorage.setItem(EQNUM_RUN_KEY, String(Date.now())); } catch (e) {}
+}
+
+function eqnumReleaseRun() {
+  try { eqnumApp().PluginStorage.setItem(EQNUM_RUN_KEY, ""); } catch (e) {}
+}
+
+function eqnumStatus(msg) {
+  try { eqnumApp().StatusBar = "EQNUM：" + msg; } catch (e) {}
+}
+
+// 在加载项页面里直接执行核心逻辑（不经过面板，不需要面板页面在运行）
+var g_runningHere = false;
+
+function eqnumRunHere(action, scope, label) {
+  if (g_runningHere) { eqnumStatus("上一个任务还在执行"); return; }
+  if (eqnumOtherRunning()) { eqnumStatus("另一个窗口的任务正在执行，请稍候"); return; }
+
+  var fn = null;
+  if (action === "current") fn = window.EQNUM_CURRENT;
+  else if (action === "renumber") fn = window.EQNUM_RENUMBER;
+  else if (action === "refresh") {
+    // 核心通过 InputBox 询问刷新范围，shim 从队列里取答案
+    try {
+      window.__EQNUM_INPUT_QUEUE = window.__EQNUM_INPUT_QUEUE || [];
+      window.__EQNUM_INPUT_QUEUE.push(String(scope || "1"));
+    } catch (eQ) {}
+    fn = window.EQNUM_REFRESH;
+  }
+  else if (action === "insertref") fn = window.EQNUM_INSERT_REF;
+  else if (action === "updaterefs") fn = window.EQNUM_UPDATE_REFS;
+
+  if (typeof fn !== "function") {
+    eqnumStatus("核心逻辑未加载，无法执行：" + (label || action));
+    return;
+  }
+
+  g_runningHere = true;
+  eqnumClaimRun();
+  eqnumStatus(label + "：执行中…");
+
+  function done() {
+    g_runningHere = false;
+    eqnumReleaseRun();
+    eqnumStatus(label + "：完成");
+  }
+  function fail(e) {
+    g_runningHere = false;
+    eqnumReleaseRun();
+    eqnumStatus(label + "：失败 " + eqnumErr(e));
+  }
+
+  try {
+    var ret = fn();
+    if (ret && typeof ret.then === "function") ret.then(done, fail);
+    else done();
+  } catch (e) {
+    fail(e);
+  }
+}
+
+function eqnumDispatch(action, scope, label) {
+  if (eqnumPanelVisible() && eqnumQueueToPanel(action, scope)) return;
+  eqnumRunHere(action, scope, label);
 }
 
 function OnBtnCurrent() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：编号当前公式"); } catch (e) {}
-  eqnumQueue("current");
+  eqnumDispatch("current", "", "编号当前公式");
 }
 function OnBtnChapter() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：本章重编号"); } catch (e) {}
-  eqnumQueue("refresh", "3");
+  eqnumDispatch("refresh", "3", "本章重编号");
 }
 function OnBtnRenumber() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：全文重编号"); } catch (e) {}
-  eqnumQueue("renumber");
+  eqnumDispatch("renumber", "", "全文重编号");
 }
 function OnBtnInsertRef() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：插入引用"); } catch (e) {}
-  eqnumQueue("insertref");
+  eqnumDispatch("insertref", "", "插入引用");
 }
 function OnBtnUpdateRefs() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：刷新引用"); } catch (e) {}
-  eqnumQueue("updaterefs");
+  eqnumDispatch("updaterefs", "", "刷新引用");
 }
 function OnBtnSettings() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：编号设置"); } catch (e) {}
-  eqnumShowPanel();
+  eqnumEnsurePanel(true);
 }
