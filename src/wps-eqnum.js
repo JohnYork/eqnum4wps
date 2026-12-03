@@ -1865,9 +1865,36 @@ function preparePlainFormula(doc, f) {
   var p2 = f.p;
   if (!p2) return null;
 
-  // 表格建在“下一段开头”，单元格会继承下一段的段落样式；
-  // 若下一段恰好是标题，公式就会被染成标题。先记下公式原段落的样式。
+  // 表格建在“下一段开头”，单元格会继承下一段的段落样式；若下一段恰好是标题或
+  // “编号”这类带列表编号的样式，公式就会被染成同样的样式。先记下公式原段落的样式。
   var srcStyle = styleName(p2);
+
+  // 把单元格里的段落统一改成目标样式，并移除继承来的列表编号；
+  // 目标样式不可用时依次回退「正文」→「Normal」。
+  function resetCellParagraphs(t, col, style) {
+    var r = run(function () {
+      var cr = t.Cell(1, col).Range;
+      try { cr.ListFormat.RemoveNumbers(); } catch (eLN) {}
+      var ps = cr.Paragraphs;
+      var n = Number(ps.Count);
+      for (var i = 1; i <= n; i++) {
+        var cp = ps.Item(i);
+        var applied = false;
+        if (style && style !== "读取失败") {
+          try { cp.Style = style; applied = true; } catch (eS0) {}
+        }
+        if (!applied) {
+          try { cp.Style = "正文"; applied = true; } catch (eS1) {}
+        }
+        if (!applied) {
+          try { cp.Style = "Normal"; } catch (eS2) {}
+        }
+      }
+      return true;
+    });
+    if (!r.ok) log("WARN", "第 " + col + " 栏单元格样式清理失败：" + r.error);
+    return r.ok;
+  }
 
   // 建表方案的取舍（均经实测）：
   // 1) ConvertToTable("\t")：制表符被 WPS 吸进数学模型，右栏残留裸 m:r，
@@ -1919,6 +1946,10 @@ function preparePlainFormula(doc, f) {
   }
   var tbl = tr.value;
 
+  // 建表瞬间两个单元格已带上下一段的样式与列表编号，先清掉再插入公式
+  resetCellParagraphs(tbl, 1, srcStyle);
+  resetCellParagraphs(tbl, 2, srcStyle);
+
   var ins = run(function () { tbl.Cell(1, 1).Range.InsertXML(wxml); return true; });
   if (!ins.ok) {
     log("FAIL", "段 #" + f.para + " 公式插入左栏失败：" + ins.error);
@@ -1941,19 +1972,9 @@ function preparePlainFormula(doc, f) {
     log("WARN", "段 #" + f.para + " 右栏含公式对象，编号可能显示异常");
   }
 
-  // 恢复左栏段落的原样式：建表位置在下一段开头，WPS 会把下一段的样式带给单元格
-  var styleFix = run(function () {
-    var lp = tbl.Cell(1, 1).Range.Paragraphs.Item(1);
-    if (!srcStyle || srcStyle === "读取失败") return false;
-    if (styleName(lp) === srcStyle) return true;
-    try { lp.Style = srcStyle; return true; } catch (eS1) {}
-    try { lp.Style = "正文"; return true; } catch (eS2) {}
-    try { lp.Style = "Normal"; return true; } catch (eS3) {}
-    return false;
-  });
-  if (styleFix.ok && styleFix.value === false) {
-    log("WARN", "段 #" + f.para + " 左栏段落样式恢复失败（原样式：" + srcStyle + "）");
-  }
+  // InsertXML 可能把原段落的段落属性一并带进左栏，插入后再清理一次
+  resetCellParagraphs(tbl, 1, srcStyle);
+  resetCellParagraphs(tbl, 2, srcStyle);
 
   // 公式进入左栏后再转为显示公式：此处四周没有正文，不会产生软回车粘连
   var toDisplay = run(function () {
@@ -3355,7 +3376,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-12-01-v46（功能区按钮在加载项页面直接执行；后台页面跳过 setTimeout 让步）");
+  log("INFO", "EQNUM 版本：2026-12-03-v47（功能区按钮在加载项页面直接执行；后台页面跳过 setTimeout 让步；建表后清理单元格继承的样式与列表编号）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();

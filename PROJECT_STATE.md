@@ -1,4 +1,4 @@
-# eqnum 工程状态（2026-11-26）
+# eqnum 工程状态（2026-12-03）
 
 ## 1. 项目目标
 
@@ -202,10 +202,10 @@
 ## 10. 回归测试顺序
 
 1. 关闭 WPS，复制目标 `.docm` 作为测试副本（目录里有锁文件 `.~...docm`）
-2. 加载项已部署到 `jsaddons/eqnum_0.2.9`；只需在「插入」标签点「公式编号」分组打开面板
-3. 在设置抽屉里确认：编号模式、章层级、刷新引用=仅本工具
+2. 加载项已部署到 `jsaddons/eqnum_0.2.10`（build 1）；各按钮直接在加载项页执行，只有「编号设置」会打开右侧面板
+3. 在设置抽屉里确认：编号模式、章层级、刷新引用=仅本工具（改动即写入当前文档，无需保存按钮）
 4. 光标放到第 1 章，点「本章重编号」
-   - 日志开头版本应为 `2026-11-26-v32`
+   - 日志开头版本应为 `2026-12-03-v47`
    - 检查表格右列编号、公式在左列、表宽等于版心
    - 旧编号与新编号不同的公式，正文原生引用按 F9 后应显示新编号，且光标停在章号上不再弹公式编辑器
 5. 检查域代码：`STYLEREF <层级> \n` + `SEQ 公式 \s <层级>`
@@ -251,18 +251,18 @@
 **已创建文件**
 | 路径 | 用途 |
 |---|---|
-| `addon/index.html` | 加载项入口，唯一职责是引入 `./main.js` |
+| `addon/index.html` | 加载项入口：依次引入 `js/shim.js` → `js/wps-eqnum.js` → `main.js`（按钮可直接调用核心） |
 | `addon/ribbon.xml` | 「插入」标签 → 「公式编号」分组：编号当前公式(large) / 本章重编号 / 全文重编号 / 插入引用(large) / 刷新引用 / 编号设置 |
-| `addon/main.js` | 功能区回调：打开任务窗格 + 通过 `PluginStorage` 投递动作 |
+| `addon/main.js` | 功能区回调：面板可见则投递动作，否则在本页直接执行核心；启动时预创建隐藏面板 |
 | `addon/ui/panel.html` | 任务窗格：5 个等宽竖排按钮 + 进度条/中止/界面响应；设置、文档统计、日志为可收起抽屉 |
 | `addon/images/eqnum-current.png` | 功能区「编号当前公式」大按钮图标（32×32，x + 蓝色 (1)） |
 | `addon/images/eqnum-insert-ref.png` | 功能区「插入引用」大按钮图标（32×32，文档 + 箭头 + 橙色 (1)） |
 | `addon/js/shim.js` | 适配层：`Application` 别名、`confirm/alert/InputBox` 转到面板日志、`console.log` 汇总到 `EQNUM_BUS` |
-| `addon/js/panel.js` | 面板逻辑：读写 `CustomDocumentProperties`、调度动作、日志渲染、轮询动作队列 |
+| `addon/js/panel.js` | 面板逻辑：设置随文档自动读写、调度动作、日志渲染、轮询动作队列 |
 | `addon/install.sh` | 复制到 jsaddons 并维护 publish.xml；**把 `src/wps-eqnum.js` 复制为 `js/wps-eqnum.js`**（单一实现来源） |
 | `addon/package.sh` | 构建发布包：`dist/eqnum-<版本>-build<N>-linux.{tar.gz,zip}`（版本/build 取自 main.js） |
 | `addon/pkg/` | 发布包模板：`install.sh` / `uninstall.sh`（自动识别 jsaddons 路径）/ `README.txt` |
-| `dist/eqnum-0.2.9-build1-linux.tar.gz`、`.zip` | 可直接分发的安装包，解压后 `bash install.sh` |
+| `dist/eqnum-0.2.10-build1-linux.tar.gz`、`.zip` | 可直接分发的安装包，解压后 `bash install.sh` |
 | `addon/uninstall.sh` | 删除目录并移除 publish.xml 条目 |
 
 **架构：核心逻辑复用宏脚本**
@@ -356,7 +356,7 @@
 - 加载项与宏共用同一套对象模型，性能瓶颈（每次编辑整篇重排）不会因改加载项而消失
 - 宏版仍是可用版本，加载项未稳定前不要删 `src/wps-eqnum.js`
 
-**阶段 5（0.2.9 build 1，当前状态）**
+**阶段 5（0.2.9 build 1）**
 - 面板：5 个等宽竖排按钮（编号当前公式 / 本章重编号 / 全文重编号 / 插入引用 / 刷新引用）；设置、文档统计、日志均为可收起抽屉；进度条 + 中止 + 界面响应间隔
 - 功能区：并入内置「插入」标签的「公式编号」分组。WPS 不支持挂接「公式助手」等上下文标签，A–E 五个 idMso 候选全部落到自定义标签，该方案已作废
 - 建表（v30）：1×2 空表 + `Cell(1,1).Range.InsertXML(公式.WordOpenXML())`；右栏无数学属性，引用点击不再弹公式编辑器
@@ -364,9 +364,42 @@
 - 调试代码（v32）：移除分阶段停点（`stageStop` / `EQNUM_STAGE`）、`EQNUM_DEBUG_SCAN` 入口与面板调试输入框；`probe/` 目录探针保留备查
 - 多文档与设置（v33）：`ensureDocument` 改为跟随活动窗口文档（不再按 OMaths 数量激活其它文档）；`Selection` 优先取 `ActiveWindow.Selection`；面板执行前把界面设置写入 `window.EQNUM_SETTINGS_OVERRIDE`，核心以它覆盖文档属性，修复“选连续仍按章编号”
 - 混排拆分（v34）：行内公式先转显示公式；拆分后按“原对象 → 位置 → 附近 → 全文最近”逐级找回公式；清理零宽字符/对象占位符，避免把成功拆分误判为混排
-- 版本约定：功能未稳定前版本号保持 0.2.9，只递增 `EQNUM_ADDON_BUILD`（面板标题、安装日志、安装包名均带 build）
 - 拆分校验（v36）：拆段前记录 OMath 的 `WordOpenXML` 与文本；拆段后先在同段±2 段内按 XML/文本核对，找不到才全文搜索（>4000 公式跳过）。搬运公式直接使用拆段前记录的 XML，避免拆碎后只搬到碎片；若碎片段落已无正文则自动清理
 - 选中公式与拆段（v41）：参照公式在拆段前记录（文本 + oMath 本体 XML）；**正文内不做行内→显示转换**（WPS 转换会插入软回车，导致公式看似独立成行却仍在同段），改为在“公式前正文末字符之后 / 公式后正文首字符之前”插入段落标记，失败才回退 `OMath.InsertParagraphBefore/After`，再把残留软回车替换为 `\r`；显示转换推迟到公式进入表格左栏之后执行。拆段后继续用同一 OMath 对象读 `Range` 定位，按本体 XML/文本核对，搜索仅作兜底
-- 安装位置：`~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.9`，`publish.xml` 条目 `version="0.2.9"`
+- 安装位置：`~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`，`publish.xml` 条目 `version="0.2.10"`
 - 已验证：单公式编号全阶段、本章重编号批量路径、引用 F9 更新、引用点击不再弹公式编辑器
+- 版本约定：功能未稳定前保持主版本号，只递增 `EQNUM_ADDON_BUILD`（面板标题、安装日志、安装包名均带 build）；0.2.10 起 build 号重新从 1 计数
+
+## 13. 当前状态：0.2.10 build 1（2026-12-03）
+
+**代码位置**
+- 核心唯一实现：`src/wps-eqnum.js`（版本日志 `2026-12-03-v47`）；`addon/js/wps-eqnum.js` 只是 `install.sh` / `package.sh` 生成的副本，**不要直接改**
+- 加载项：`addon/main.js`（0.2.10 build 1）、`addon/js/panel.js`（0.2.10 build 1）、`addon/js/shim.js`、`addon/ui/panel.html`、`addon/index.html`、`addon/ribbon.xml`
+- 安装包：`dist/eqnum-0.2.10-build1-linux.tar.gz` / `.zip`；安装目录 `~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`
+- 提交：`9d2a2cc` 为上一版（0.2.9 build 18）提交；0.2.10 build 1 的改动尚未提交
+
+**本轮修复/改动**
+1. 编号后样式被覆盖（build 13 初修，0.2.10 build 1 补全）：表格建在下一段段首，WPS 会把下一段的段落样式与列表编号复制进两个单元格；下一行是标题时公式被染成标题，下一行是「编号」样式时公式带上相同的编号。做法：`preparePlainFormula` 建表前记录公式原段落样式 `srcStyle`，建表后与 `InsertXML` 后各调用一次 `resetCellParagraphs`：先用 `Range.ListFormat.RemoveNumbers()` 移除列表编号，再把单元格内每个段落 `Style` 设为 `srcStyle`（失败回退「正文」→「Normal」）。
+2. 功能区按钮在面板隐藏时不执行（build 14–16）：原因是隐藏任务窗格页的计时器被挂起，投递到面板的动作不会执行。改为：
+   - `addon/index.html` 依次加载 `shim.js → wps-eqnum.js → main.js`，按钮在本页直接调用 `window.EQNUM_*`
+   - `main.js` 顶部设 `window.EQNUM_SYNC = true`；核心 `eqnumUiGap()` 见到它立刻 resolve，避免后台页卡在 `setTimeout`
+   - `main.js` 的 `eqnumDispatch`：面板可见 → 投递执行；否则本页执行。跨页互斥用 `PluginStorage` 的 `EQNUM_RUNNING`（时间戳，TTL 30 分钟），启动时清空 `EQNUM_RUNNING` / `EQNUM_ACTION`
+3. 面板预创建：`OnAddinLoad` 调 `eqnumPreloadPanel()` 隐藏创建；只有「编号设置」调 `eqnumEnsurePanel(true)` 显示，其余按钮只执行功能。
+4. 设置随文档自动读写（build 17–18）：
+   - `panel.html` 删除「保存」「重新读取」，改为「修改后自动保存到当前文档」提示
+   - `panel.js`：`persistSettings()` 立即写 6 项属性（`EQNUM_MODE/LEVEL/START/REF_PREFIX/REFRESH_REFS/UI_GAP`）；下拉 `onchange` 立即写，两个文本框 `oninput` 走 400ms 防抖；起始值非法纠正为 1，空前缀回退「式」
+   - `readSetting()` 区分“属性不存在”和“值非法”；`syncActiveDoc()`（每 1s）发现文档 key 变化时 `loadSettings()`：不存在 → 默认值；格式非法 → `notifyUser()`（日志 err + 自动展开日志抽屉）并整体回退默认值
+   - 核心 `loadConfig()` 本来就每次从当前文档读属性，功能区按钮在面板隐藏时也按文档设置执行；面板执行时仍用 `window.EQNUM_SETTINGS_OVERRIDE` 保证所见即所得
+5. 删除不再使用的 `initGapSetting()`、`propGet()` 与 `btnSave` 引用。
+
+**已验证 / 待验证**
+- 已验证：build 13 的标题样式恢复；单公式编号、本章/全文重编号等既有路径。
+- 待验证（0.2.10 build 1）：下一行为「编号」样式时，表格内公式不再带列表编号与相同段落样式。
+- 待验证（build 14–18）：功能区按钮在面板关闭时直接执行；启动不弹面板；设置改动即时落盘；切到无设置文档显示默认值；手工把 `EQNUM_LEVEL` 等属性改成非法值后切回该文档应提示并回退默认值。
+
+**下一步**
+1. 用户实测 0.2.10 build 1 的「编号样式」场景及上述待验证项。
+2. 可选：阶段 3 把「插入引用」改为面板内编号列表（不再依赖原生对话框）。
+3. 提醒：改动后需删 `~/.local/share/Kingsoft/wps/jsaddons/authaddin.json` 并重启 WPS 才会重新扫描；`install.sh` 会从 `src` 复制核心到安装目录。
+4. 工作区仅有 `拆分公式段落测试-拆分编号前.docx` / `-拆分编号后.docx` 两份测试文档的本地变动，未提交。
 
