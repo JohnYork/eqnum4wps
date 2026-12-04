@@ -14,6 +14,9 @@
           <button id="btnInsertRef" label="插入引用" size="large"
                   getImage="GetImage"
                   onAction="OnBtnInsertRef" getEnabled="OnGetEnabled" getVisible="OnGetVisible"/>
+          <button id="btnReflowWidths" label="适配编号列宽" size="large"
+                  getImage="GetImage"
+                  onAction="OnBtnReflowWidths" getEnabled="OnGetEnabled" getVisible="OnGetVisible"/>
           <button id="btnUpdateRefs" label="刷新引用"
                   onAction="OnBtnUpdateRefs" getEnabled="OnGetEnabled" getVisible="OnGetVisible"/>
           <button id="btnSettings" label="编号设置"

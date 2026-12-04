@@ -25,6 +25,11 @@ var EQNUM_BUS = {
 
 function eqnumEmit(text, level) { EQNUM_BUS.push(text, level); }
 
+// 保留原生弹窗：面板日志不可见时（功能区直接执行），个别提示必须让用户看到。
+var EQNUM_NATIVE_ALERT = null;
+try { EQNUM_NATIVE_ALERT = window.alert ? window.alert.bind(window) : null; } catch (eNA) {}
+window.__EQNUM_NATIVE_ALERT = EQNUM_NATIVE_ALERT;
+
 // 面板里用队列回答宏的 InputBox 询问
 window.__EQNUM_INPUT_QUEUE = [];
 

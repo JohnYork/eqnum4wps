@@ -30,6 +30,7 @@ function EQNUM_REFRESH() { return EQNUM_MAIN("refresh"); }
 function EQNUM_SETTINGS() { return EQNUM_MAIN("settings"); }
 function EQNUM_INSERT_REF() { return EQNUM_MAIN("insertref"); }
 function EQNUM_UPDATE_REFS() { return EQNUM_MAIN("updaterefs"); }
+function EQNUM_REFLOW_WIDTHS() { return EQNUM_MAIN("reflowwidths"); }
 
 function EQNUM_MAIN(mode) {
 var PROGRESS_STEP = 500;
@@ -178,6 +179,21 @@ function status(msg) {
   try { Application.StatusBar = msg; } catch (e) {}
 }
 
+// 必须让用户看见的提示：加载项页面的 alert 被 shim 改成写日志，
+// 面板隐藏时看不到，这里优先用原生弹窗。
+function popupAlert(msg) {
+  var a = null;
+  try {
+    if (typeof window !== "undefined" && window && typeof window.__EQNUM_NATIVE_ALERT === "function") {
+      a = window.__EQNUM_NATIVE_ALERT;
+    }
+  } catch (e0) {}
+  if (a) {
+    try { a(String(msg)); return; } catch (e1) {}
+  }
+  try { alert(msg); } catch (e2) {}
+}
+
 // 进度回调：加载项面板注册了 window.EQNUM_PROGRESS 时实时更新进度条；
 // 宏环境没有该回调，静默跳过。total <= 0 表示阶段未知。
 function reportProgress(done, total, text) {
@@ -233,6 +249,15 @@ function hasPageBreakText(s) {
   return String(s).indexOf("\f") >= 0;
 }
 
+// 判断范围是否位于表格内：优先用 Information(12)（wdWithInTable），
+// 失败时回退到 Tables.Count，兼容不支持 Information 的 WPS 版本。
+// 性能试验：批量编号里原 Tables.Count 调用较多，Information 通常更轻。
+function rangeInTable(rng) {
+  try { if (rng && rng.Information) return !!rng.Information(12); } catch (e1) {}
+  try { return Number(rng.Tables.Count) > 0; } catch (e2) {}
+  return false;
+}
+
 // 判断段落是否只剩空白和段落标记
 function paragraphIsEmpty(p) {
   var raw = "";
@@ -246,7 +271,7 @@ function paragraphIsEmpty(p) {
   try { if (Number(p.Range.Fields.Count) > 0) return false; } catch (e1) { return false; }
   try { if (Number(p.Range.OMaths.Count) > 0) return false; } catch (e2) { return false; }
   try { if (Number(p.Range.InlineShapes.Count) > 0) return false; } catch (e3) { return false; }
-  try { if (Number(p.Range.Tables.Count) > 0) return false; } catch (e4) { return false; }
+  try { if (rangeInTable(p.Range)) return false; } catch (e4) { return false; }
 
   return true;
 }
@@ -375,9 +400,9 @@ function findTrailingNumber(doc, p, om, paraIndex) {
     }
     if (!nextPara) return { found: false };
 
-    var ntCount = -1;
-    try { ntCount = Number(nextPara.Range.Tables.Count); } catch (e5) { ntCount = -1; }
-    if (ntCount > 0) return { found: false };
+    var ntInTable = false;
+    try { ntInTable = rangeInTable(nextPara.Range); } catch (e5) { ntInTable = false; }
+    if (ntInTable) return { found: false };
 
     var ntStart = -1;
     try { ntStart = Number(nextPara.Range.Start); } catch (e6) { return { found: false }; }
@@ -1158,7 +1183,7 @@ function cellBookmarkName(cell) {
 function getOurTableInfo(p, doc) {
   var t = null;
   try {
-    if (p.Range.Tables.Count < 1) return null;
+    if (!rangeInTable(p.Range)) return null;
     t = p.Range.Tables.Item(1);
   } catch (e1) { return null; }
 
@@ -1315,8 +1340,6 @@ function collectFormulas(doc, options) {
     log("INFO", "扫描范围：段 #" + startPara + " – #" + endPara);
   }
 
-  var tCol = Date.now();
-
   var out = {
     formulas: [],
     skipNoNumber: 0,
@@ -1369,11 +1392,11 @@ function collectFormulas(doc, options) {
     }
     if (allOms.length === 0) continue;
 
-    var tableCount = -1;
-    var tcr = run(function () { return p.Range.Tables.Count; });
-    if (tcr.ok) tableCount = Number(tcr.value);
+    var inTable = false;
+    var tcr = run(function () { return rangeInTable(p.Range); });
+    if (tcr.ok) inTable = !!tcr.value;
 
-    if (tableCount > 0) {
+    if (inTable) {
       var ours = getOurTableInfo(p, doc);
       if (ours) {
         out.formulas.push({
@@ -1462,7 +1485,7 @@ function collectFormulas(doc, options) {
     "，同段多公式跳过 " + out.skipMulti +
     "，表格内跳过 " + out.skipTable);
   log("INFO", "标题 1=" + out.h1 + "，标题 2=" + out.h2);
-  log("INFO", "扫描完成，用时 " + (Date.now() - tCol) + "ms");
+  log("INFO", "扫描完成");
 
   return out;
 }
@@ -1522,11 +1545,11 @@ function applyTableLayout(doc, table, maxChars, layout) {
   var numWidth = numberWidthFor(maxChars, fontSize);
   var leftWidth = Math.round((textWidth - numWidth) * 100) / 100;
 
-  run(function () { table.AllowAutoFit = false; table.Borders.Enable = 0; return true; });
-  run(function () { table.PreferredWidthType = 2; table.PreferredWidth = 100; return true; });
-
   run(function () { table.TopPadding = 0; table.BottomPadding = 0; return true; });
-  run(function () { table.LeftPadding = 0; table.RightPadding = 0; return true; });
+
+  // 表级宽度、左右内边距、AllowAutoFit 都会触发大文档整篇重排；
+  // 两栏列宽之和已等于版心宽度，因此只设置单元格列宽。
+  run(function () { table.Borders.Enable = 0; return true; });
 
   // 表级段落格式，替代左右单元格各设一遍
   run(function () {
@@ -1552,22 +1575,31 @@ function applyTableLayout(doc, table, maxChars, layout) {
   run(function () { table.Cell(1, 2).Width = numWidth; return true; });
   run(function () { table.Cell(1, 1).Width = leftWidth; return true; });
 
-  // 两列合计已等于版心宽，再确认表格保持 100%
-  run(function () { table.PreferredWidthType = 2; table.PreferredWidth = 100; return true; });
-
   return { numWidth: numWidth, leftWidth: leftWidth, textWidth: textWidth };
 }
 
-// 已编号表只更新列宽，避免重复设置边框、内边距、对齐等触发整页重排
-function applyTableWidths(table, maxChars, layout) {
-  var textWidth = (layout && layout.textWidth > 0) ? layout.textWidth : 426.1;
-  var fontSize = (layout && layout.fontSize > 0) ? layout.fontSize : 10.5;
-  var numWidth = numberWidthFor(maxChars, fontSize);
-  var leftWidth = Math.round((textWidth - numWidth) * 100) / 100;
+// 原位建表会在表格后留下原公式段落的空段落标记；写完编号后删除它，
+  // 避免两张相邻表格之间多出空行（删除后 WPS 会把相邻表格合并）。
+// 只删“紧跟表格、不在任何表格内、文本仅为一个段落标记”的段落，其余情况保留。
+function removeLeftoverParagraph(doc, table) {
+  var end = -1;
+  try { end = Number(table.Range.End); } catch (e0) { return false; }
 
-  run(function () { table.Cell(1, 2).Width = numWidth; return true; });
-  run(function () { table.Cell(1, 1).Width = leftWidth; return true; });
-  run(function () { table.PreferredWidthType = 2; table.PreferredWidth = 100; return true; });
+  var inTbl = false;
+  try { inTbl = rangeInTable(doc.Range(end, end)); } catch (e1) {}
+  if (inTbl) return false;
+
+  var par = null;
+  try { par = doc.Range(end, end).Paragraphs.Item(1); } catch (e2) {}
+  if (!par) return false;
+
+  var txt = "";
+  try { txt = String(par.Range.Text); } catch (e3) { return false; }
+  if (txt !== "\r") return false;
+
+  var r = run(function () { par.Range.Delete(); return true; });
+  if (!r.ok) log("WARN", "删除表格后的遗留空段落失败：" + r.error);
+  return r.ok;
 }
 
 function deleteBookmarkIfExists(doc, name) {
@@ -1598,11 +1630,8 @@ function addFieldInCellAtEnd(doc, cell, code, doUpdate) {
 
   var f = fr.value;
   if (doUpdate !== false) {
-    var t0 = Date.now();
     var up = run(function () { f.Update(); return true; });
-    var dt = Date.now() - t0;
     if (!up.ok) log("WARN", "域更新失败：" + up.error);
-    else if (dt > 1000) log("WARN", "域更新耗时 " + dt + "ms：" + code);
   }
   return f;
 }
@@ -1896,6 +1925,22 @@ function preparePlainFormula(doc, f) {
     return r.ok;
   }
 
+  // 两栏统一使用公式原段落的行距，避免表格行高与其它已编号表格不一致。
+  // 段前段后与缩进由 applyTableLayout 统一清零，这里只负责行距。
+  function applyCellLineSpacing(t, pf) {
+    if (!pf || !(pf.rule >= 0)) return;
+    run(function () {
+      for (var c = 1; c <= 2; c++) {
+        var cp = t.Cell(1, c).Range.ParagraphFormat;
+        try { cp.LineSpacingRule = pf.rule; } catch (e0) {}
+        if ((pf.rule === 3 || pf.rule === 4 || pf.rule === 5) && pf.spacing > 0) {
+          try { cp.LineSpacing = pf.spacing; } catch (e1) {}
+        }
+      }
+      return true;
+    });
+  }
+
   // 建表方案的取舍（均经实测）：
   // 1) ConvertToTable("\t")：制表符被 WPS 吸进数学模型，右栏残留裸 m:r，
   //    编号变成数学文字，引用显示为对象，保存后数学区还会吞掉后续正文。
@@ -1934,19 +1979,40 @@ function preparePlainFormula(doc, f) {
     }
   }
 
-  // 表格插在“公式所在行”的段落标记之前，位置按最新文本重新解析
+  // 统一建表位置：公式所在段落。先记录公式段落的直接格式，再删除公式内容
+  // （保留段落标记），在空段落起点的折叠范围建 1×2 表，最后把公式 XML 插回左栏。
+  // 这样表格始终建在正文段落上：既不会继承下一段的样式，也不会被嵌进下一张表。
   var bd2 = resolvePlainPara(doc, p2, f.om) || bd;
-  var pe2 = bd2.pEnd + 1;
-  if (pe2 < 0) return null;
+  if (bd2.pStart < 0) return null;
 
-  var tr = run(function () { return doc.Tables.Add(doc.Range(pe2, pe2), 1, 2); });
-  if (!tr.ok || !tr.value) {
-    log("FAIL", "段 #" + f.para + " 创建两栏空表失败：" + (tr.ok ? "返回空" : tr.error));
+  var srcPf = null;
+  try {
+    var pf0 = p2.Range.ParagraphFormat;
+    srcPf = { rule: Number(pf0.LineSpacingRule), spacing: Number(pf0.LineSpacing) };
+  } catch (ePf) {}
+
+  var delBody = run(function () { doc.Range(bd2.pStart, bd2.pEnd).Delete(); return true; });
+  if (!delBody.ok) {
+    log("FAIL", "段 #" + f.para + " 删除公式内容失败：" + delBody.error);
     return null;
   }
-  var tbl = tr.value;
+  var rest = "";
+  try { rest = String(doc.Range(bd2.pStart, bd2.pStart + 1).Text); } catch (eRest) {}
+  if (rest !== "\r") {
+    log("FAIL", "段 #" + f.para + " 删除公式后段落不干净（" + esc(rest) + "），跳过");
+    return null;
+  }
 
-  // 建表瞬间两个单元格已带上下一段的样式与列表编号，先清掉再插入公式
+  // 建表时适应窗口宽度；表级宽度与左右内边距均不再设置（都会触发整篇重排）
+  var tbl = null;
+  var tr = run(function () { return doc.Tables.Add(doc.Range(bd2.pStart, bd2.pStart), 1, 2, 1, 2); });
+  if (!tr.ok || !tr.value) {
+    log("FAIL", "段 #" + f.para + " 在公式段落原位建表失败：" + (tr.ok ? "返回空" : tr.error));
+    return null;
+  }
+  tbl = tr.value;
+
+    // 建表瞬间两个单元格已带上下一段的样式与列表编号，先清掉再插入公式
   resetCellParagraphs(tbl, 1, srcStyle);
   resetCellParagraphs(tbl, 2, srcStyle);
 
@@ -1975,6 +2041,7 @@ function preparePlainFormula(doc, f) {
   // InsertXML 可能把原段落的段落属性一并带进左栏，插入后再清理一次
   resetCellParagraphs(tbl, 1, srcStyle);
   resetCellParagraphs(tbl, 2, srcStyle);
+  applyCellLineSpacing(tbl, srcPf);
 
   // 公式进入左栏后再转为显示公式：此处四周没有正文，不会产生软回车粘连
   var toDisplay = run(function () {
@@ -1986,13 +2053,9 @@ function preparePlainFormula(doc, f) {
     log("WARN", "段 #" + f.para + " 左栏公式转显示失败：" + toDisplay.error);
   }
 
-  // 删除原公式所在行：按最新文本边界删除，避免段落对象未刷新时误删前文
-  var bd3 = resolvePlainPara(doc, p2, f.om) || bd2;
-  var delP = run(function () {
-    doc.Range(bd3.pStart, bd3.pEnd + 1).Delete();
-    return true;
-  });
-  if (!delP.ok) log("WARN", "段 #" + f.para + " 删除原公式段落失败：" + delP.error);
+  // 原位建表后公式内容已删、段落标记仍留在表格之后；
+  // 空段落由调用方在写完编号后删除（见 removeLeftoverParagraph），
+  // 以免合并相邻表格时破坏了后续排版/写号所用的 table 对象。
 
   // 拆分时如果公式被切成碎片，碎片会留在另一个段落里；只在它已无正文时清理
   if (f.extraP) {
@@ -2026,8 +2089,12 @@ function findBookmark(doc, name) {
   return null;
 }
 
-function updateOurSeqFields(doc) {
+// 更新本工具编号域。afterStart >= 0 时只更新起点在其之后的域：
+// SEQ 按文档顺序计数，位于新编号之前的域不会因本次插入而变化。
+function updateOurSeqFields(doc, afterStart) {
+  var useFilter = (typeof afterStart === "number" && afterStart >= 0);
   var items = [];
+  var skipped = 0;
   try {
     var bms = doc.Bookmarks;
     for (var i = 1; i <= bms.Count; i++) {
@@ -2036,14 +2103,18 @@ function updateOurSeqFields(doc) {
       if (n.indexOf(BM_PREFIX) !== 0) continue;
       var st = -1;
       try { st = Number(b.Range.Start); } catch (e1) {}
+      if (useFilter && st >= 0 && st <= afterStart) {
+        skipped++;
+        continue;
+      }
       items.push({ name: n, start: st });
     }
   } catch (e2) {}
 
   items.sort(function (a, b) { return a.start - b.start; });
 
-  var tSeq = Date.now();
-  log("INFO", "开始更新编号域：共 " + items.length + " 个");
+  log("INFO", "开始更新编号域：共 " + (items.length + skipped) + " 个" +
+    (useFilter ? "，本次需更新 " + items.length + " 个，跳过前面的 " + skipped + " 个" : ""));
 
   var ok = 0;
   var fail = 0;
@@ -2052,7 +2123,6 @@ function updateOurSeqFields(doc) {
       log("INFO", "更新编号域 " + k + " / " + items.length);
     }
 
-    var t0 = Date.now();
     var r = run(function () {
       var b = findBookmark(doc, items[k].name);
       if (!b) throw new Error("书签不存在");
@@ -2062,20 +2132,16 @@ function updateOurSeqFields(doc) {
       for (var j = 1; j <= fn; j++) fs.Item(j).Update();
       return true;
     });
-    var dt = Date.now() - t0;
 
     if (r.ok) ok++;
     else {
       fail++;
       log("WARN", "更新编号域失败 " + items[k].name + "：" + r.error);
     }
-    if (dt > 1000) {
-      log("WARN", "更新编号域耗时 " + dt + "ms：" + items[k].name);
-    }
   }
 
   log("INFO", "编号域更新完成：成功 " + ok + "，失败 " + fail +
-    "，用时 " + (Date.now() - tSeq) + "ms");
+    (useFilter ? "，跳过 " + skipped + " 个（位于新编号之前）" : ""));
   return { ok: ok, fail: fail };
 }
 
@@ -2085,7 +2151,6 @@ function updateOurRefBookmarks(doc) {
 
   var count = Number(tr.value);
   var updated = 0;
-  var t0 = Date.now();
   log("INFO", "更新本工具引用书签：书签总数 " + count);
 
   for (var i = 1; i <= count; i++) {
@@ -2100,7 +2165,7 @@ function updateOurRefBookmarks(doc) {
     else log("WARN", "更新引用书签失败：" + name + "：" + ur.error);
   }
 
-  log("INFO", "引用域更新完成：更新 " + updated + " 个，用时 " + (Date.now() - t0) + "ms");
+  log("INFO", "引用域更新完成：更新 " + updated + " 个");
   if (updated === 0) {
     log("INFO", "未找到 EQNUM_REF_ 书签；旧引用请用 EQNUM_UPDATE_REFS 或手动 F9");
   }
@@ -2125,7 +2190,6 @@ function updateRefFields(doc, mode) {
   if (!tr.ok) return 0;
   total = Number(tr.value);
 
-  var tRef = Date.now();
   log("INFO", "开始更新引用域：总域数 " + total +
     "，模式=" + (wantCaption ? "全部" : "仅本工具"));
 
@@ -2143,16 +2207,13 @@ function updateRefFields(doc, mode) {
     var isOurs = (code.indexOf(BM_PREFIX) >= 0);
     var isCaption = (code.indexOf("_Ref") >= 0);
     if (/^\s*REF\b/i.test(code) && (isOurs || (wantCaption && isCaption))) {
-      var t0 = Date.now();
       var r = run(function () { f.Update(); return true; });
-      var dt = Date.now() - t0;
       if (r.ok) updated++;
       else log("WARN", "引用域更新失败：" + r.error);
-      if (dt > 1000) log("WARN", "引用域更新耗时 " + dt + "ms：" + clip(code, 80));
     }
   }
 
-  log("INFO", "引用域更新完成：更新 " + updated + " 个，用时 " + (Date.now() - tRef) + "ms");
+  log("INFO", "引用域更新完成：更新 " + updated + " 个");
   status("");
   return updated;
 }
@@ -2326,17 +2387,15 @@ function repointRefFields(doc, map, opts) {
   for (var k in map) {
     if (Object.prototype.hasOwnProperty.call(map, k)) names.push(k);
   }
-  if (names.length === 0) return { scanned: 0, repointed: 0, usedMs: 0 };
+  if (names.length === 0) return { scanned: 0, repointed: 0 };
 
   // 长名优先，避免 _Ref1 抢先改掉 _Ref12 的前缀
   names.sort(function (a, b) { return b.length - a.length; });
 
-  var t0 = Date.now();
-
   var fields = null;
   try { fields = doc.Fields; } catch (e0) {
     log("WARN", "无法访问文档域集合，跳过域引用修复：" + errText(e0));
-    return { scanned: 0, repointed: 0, usedMs: Date.now() - t0 };
+    return { scanned: 0, repointed: 0 };
   }
 
   var total = 0;
@@ -2347,7 +2406,7 @@ function repointRefFields(doc, map, opts) {
   if (total > 4000) {
     log("WARN", "文档域数过多（" + total + "），跳过逐域扫描以避免界面卡死；" +
       "引用依赖已重建的原生书签维持，如需彻底修复请先拆分成小文档");
-    return { scanned: 0, repointed: 0, usedMs: Date.now() - t0 };
+    return { scanned: 0, repointed: 0 };
   }
 
   log("INFO", "=== 修复域引用：共 " + total + " 个域，待修复旧书签 " + names.length + " 个 ===");
@@ -2406,9 +2465,8 @@ function repointRefFields(doc, map, opts) {
     log("INFO", "域引用修复 #" + job.index + "：" + clip(job.from, 50) + " → " + clip(job.to, 50));
   }
 
-  var used = Date.now() - t0;
-  log("INFO", "=== 域引用修复完成：修复 " + okCount + " 个，用时 " + used + "ms ===");
-  return { scanned: total, repointed: okCount, usedMs: used };
+  log("INFO", "=== 域引用修复完成：修复 " + okCount + " 个 ===");
+  return { scanned: total, repointed: okCount };
 }
 
 function listOurBookmarks(doc) {
@@ -2626,8 +2684,19 @@ async function renumberAll(doc, collected, options) {
     if (allBms[b].text.length > maxChars) maxChars = allBms[b].text.length;
   }
 
+  // 连续模式只需在全文第一个公式上重置计数。若第一个公式已是本工具的编号表，
+  // 它会被跳过、无法承载 \r，强行在后面的公式上重置会造成重复编号，故只给日志。
   if (CFG.mode === "continuous" && !options.scopeChapter && list.length > 0) {
-    list[0].startValue = CFG.start;
+    var firstPlain = -1;
+    for (var si = 0; si < list.length; si++) {
+      if (list[si].kind !== "table") { firstPlain = si; break; }
+    }
+    if (firstPlain === 0) {
+      list[0].startValue = CFG.start;
+    } else if (firstPlain > 0 && Number(CFG.start) > 1) {
+      log("WARN", "连续模式：文档前部已有本工具生成的编号表（跳过），起始值 " +
+        CFG.start + " 无法生效，本次沿用现有计数");
+    }
   }
 
   // —— 旧编号引用：域引用由新编号上的同名书签自动修复 ——
@@ -2646,8 +2715,8 @@ async function renumberAll(doc, collected, options) {
 
   var done = 0;
   var failed = 0;
+  var skippedTables = 0;
   var cancelled = false;
-  var tAll = Date.now();
   var layout = { textWidth: getTextWidth(doc), fontSize: getBodyFontSize(doc) };
 
   log("INFO", "=== 全文重编号开始：候选 " + list.length +
@@ -2680,11 +2749,6 @@ async function renumberAll(doc, collected, options) {
       var f = list[idx];
       var seqNo = list.length - idx;
       var table = f.table;
-      var tItem = Date.now();
-      var tPrep = 0;
-      var tLayout = 0;
-      var tWrite = 0;
-      var tDel = 0;
 
       log("INFO", "编号 " + seqNo + "/" + list.length + "：段 #" + f.para +
         "，类型=" + (f.kind || "plain") + " 开始");
@@ -2692,9 +2756,17 @@ async function renumberAll(doc, collected, options) {
       reportProgress(seqNo - 1, list.length,
         "第 " + seqNo + "/" + list.length + " 个：段 #" + f.para);
 
+      // 本工具早先编号成的两栏表：编号域已经存在，只需最后的统一域更新，
+      // 不再重建表格、重写 SEQ 域（每张表都会触发一次全文重排）。
+      if (f.kind === "table") {
+        skippedTables++;
+        log("INFO", "编号 " + seqNo + "/" + list.length + "：段 #" + f.para +
+          " 已是本工具编号表，跳过（域统一在末尾更新）");
+        continue;
+      }
+
       if (f.kind === "plain") {
         if (f.trailingRange) {
-          var tD = Date.now();
           // 旧编号一律删除，不做“合并进公式段”：WPS 上文本替换会留下残片/破坏结构
           status("段 #" + f.para + "：删除旧编号");
           removeOldNumber(doc, {
@@ -2704,7 +2776,6 @@ async function renumberAll(doc, collected, options) {
             paraIndex: f.trailingPara || 0
           }, "重编号");
           try { f.p = f.om.Range.Paragraphs.Item(1); } catch (eRe) {}
-          tDel = Date.now() - tD;
         }
 
         if (f.mixed || f.inline) {
@@ -2713,8 +2784,7 @@ async function renumberAll(doc, collected, options) {
           var iso = isolateFormula(doc, f.p, f.om);
           if (!iso.ok) {
             failed++;
-            log("FAIL", "段 #" + f.para + " 拆分失败：" + iso.reason +
-              "，用时 " + (Date.now() - tItem) + "ms");
+            log("FAIL", "段 #" + f.para + " 拆分失败：" + iso.reason);
             continue;
           }
           f.p = iso.p;
@@ -2725,42 +2795,31 @@ async function renumberAll(doc, collected, options) {
 
         status("段 #" + f.para + "：转两栏表格");
         log("INFO", "  段 #" + f.para + "：转表格开始");
-        var t1 = Date.now();
         table = preparePlainFormula(doc, f);
-        tPrep = Date.now() - t1;
         if (!table) {
           failed++;
-          log("FAIL", "段 #" + f.para + " 转为两栏表格失败，转表用时 " + tPrep + "ms");
+          log("FAIL", "段 #" + f.para + " 转为两栏表格失败");
           continue;
         }
       }
 
       status("段 #" + f.para + "：排版");
       log("INFO", "  段 #" + f.para + "：排版开始");
-      var t2 = Date.now();
-      if (f.kind === "table") {
-        applyTableWidths(table, maxChars, layout);
-      } else {
-        applyTableLayout(doc, table, maxChars, layout);
-      }
-      tLayout = Date.now() - t2;
+      applyTableLayout(doc, table, maxChars, layout);
 
       status("段 #" + f.para + "：写入编号");
       log("INFO", "  段 #" + f.para + "：写号开始");
-      var t3 = Date.now();
       var field = writeNumberCell(doc, table, f.bookmarkName, CFG.level, f.startValue || 0, false);
-      tWrite = Date.now() - t3;
       if (!field) {
         failed++;
-        log("FAIL", "段 #" + f.para + " 写入编号失败，写号用时 " + tWrite + "ms");
+        log("FAIL", "段 #" + f.para + " 写入编号失败");
         continue;
       }
+      removeLeftoverParagraph(doc, table);
       done++;
       f.doneOk = true;
 
-      log("INFO", "编号 " + seqNo + "/" + list.length + "：段 #" + f.para +
-        " 完成，用时 " + (Date.now() - tItem) + "ms（旧号 " + tDel +
-        "，转表 " + tPrep + "，排版 " + tLayout + "，写号 " + tWrite + "）");
+      log("INFO", "编号 " + seqNo + "/" + list.length + "：段 #" + f.para + " 完成");
 
       await eqnumUiGap();
       if (cancelRequested()) {
@@ -2771,8 +2830,9 @@ async function renumberAll(doc, collected, options) {
     }
 
     status("");
-    log("INFO", "=== 编号循环结束：成功 " + done + "，失败 " + failed +
-      "，用时 " + (Date.now() - tAll) + "ms ===");
+    var processed = done + failed;
+    log("INFO", "=== 批量汇总：处理 " + processed + " 个（跳过已编号表 " + skippedTables +
+      " 个），成功 " + done + "，失败 " + failed + " ===");
 
     if (cancelled) {
       reportProgress(done + failed, list.length, "已中止，仍在更新编号域");
@@ -2821,15 +2881,150 @@ async function renumberAll(doc, collected, options) {
     var refs = updateRefFields(doc, CFG.refreshRefs);
 
     log("INFO", "=== 全文重编号结束：成功 " + done + "，失败 " + failed +
-      "，引用 " + refs + "，总用时 " + (Date.now() - tAll) + "ms ===");
+      "，跳过已编号表 " + skippedTables + "，引用 " + refs + " ===");
     reportProgress(list.length, list.length,
       (cancelled ? "已中止：完成 " : "完成：成功 ") + done + " 个");
-    return { ok: true, count: done, failed: failed, refs: refs, cancelled: cancelled };
+    return {
+      ok: true, count: done, failed: failed, refs: refs,
+      skipped: skippedTables, cancelled: cancelled
+    };
   } finally {
     resumeHeavyUpdates(heavy);
     try { Application.ScreenUpdating = oldScreen; } catch (eScreen2) {}
     status("");
   }
+}
+
+// 轻量识别本工具编号表：两栏表格，且表内含 EQNUM_NUM_ 书签。
+// 不要求只有 1 行——相邻表被 WPS 合并后会变成多行，列宽仍可统一调整。
+function ourTableInfoLite(p) {
+  var t = null;
+  try {
+    if (!rangeInTable(p.Range)) return null;
+    t = p.Range.Tables.Item(1);
+  } catch (e1) { return null; }
+
+  var cols = -1;
+  try { cols = Number(t.Columns.Count); } catch (e2) {}
+  if (cols !== 2) return null;
+
+  var nums = [];
+  try {
+    var bs = t.Range.Bookmarks;
+    for (var i = 1; i <= bs.Count; i++) {
+      var b = bs.Item(i);
+      var n = String(b.Name);
+      if (n.indexOf(BM_PREFIX) !== 0) continue;
+      var txt = "";
+      try { txt = String(b.Range.Text); } catch (e3) {}
+      nums.push({ name: n, text: txt.replace(/[\r\u0007]/g, "") });
+    }
+  } catch (e4) {}
+  if (nums.length === 0) return null;
+
+  return { table: t, numbers: nums };
+}
+
+// 适配编号列宽：只调整本工具生成的编号表。
+// 有文本选区时处理选区内所有本工具编号表；无选区时只处理光标所在的编号表。
+// 所有目标表统一按范围内最长的编号设置右栏宽度，左栏占满剩余版心。
+function runReflowWidths(doc) {
+  var sel = activeSelection();
+  if (!sel) {
+    popupAlert("无法读取当前选择，重排取消。");
+    return;
+  }
+
+  var start = -1;
+  var end = -1;
+  try { start = Number(sel.Range.Start); end = Number(sel.Range.End); } catch (e0) {}
+
+  var targets = [];
+  var scopeText = "";
+
+  if (start >= 0 && end > start) {
+    scopeText = "选区";
+    var bms = listOurBookmarks(doc);
+    var seen = {};
+    for (var i = 0; i < bms.length; i++) {
+      var st = bms[i].start;
+      if (!(st >= start && st < end)) continue;
+
+      var p = null;
+      try { p = doc.Range(st, st).Paragraphs.Item(1); } catch (e1) { continue; }
+      var info = ourTableInfoLite(p);
+      if (!info) continue;
+
+      var key = "";
+      try { key = String(info.table.Range.Start); } catch (e2) {}
+      if (key && seen[key]) continue;
+      if (key) seen[key] = true;
+
+      targets.push(info);
+    }
+    if (targets.length === 0) {
+      popupAlert("选区内没有本插件生成的表格公式编号，重排取消。");
+      return;
+    }
+  } else {
+    scopeText = "当前表格";
+    var selP = null;
+    try { selP = sel.Range.Paragraphs.Item(1); } catch (e3) {}
+    var info2 = selP ? ourTableInfoLite(selP) : null;
+    if (!info2) {
+      popupAlert("没有表格公式编号被选中，重排取消。");
+      return;
+    }
+    targets.push(info2);
+  }
+
+  var maxChars = 0;
+  for (var mi = 0; mi < targets.length; mi++) {
+    var nums = targets[mi].numbers;
+    for (var ni = 0; ni < nums.length; ni++) {
+      var nLen = String(nums[ni].text).length;
+      if (nLen > maxChars) maxChars = nLen;
+    }
+  }
+  if (maxChars <= 0) {
+    popupAlert("没有读到编号文本，重排取消。");
+    return;
+  }
+
+  var layout = { textWidth: getTextWidth(doc), fontSize: getBodyFontSize(doc) };
+  var numWidth = numberWidthFor(maxChars, layout.fontSize);
+  var leftWidth = Math.round((layout.textWidth - numWidth) * 100) / 100;
+
+  section("适配编号列宽");
+  log("INFO", "范围：" + scopeText + "，表格 " + targets.length +
+    " 个，最长编号 " + maxChars + " 个字符");
+  log("INFO", "目标列宽：左 " + leftWidth + " pt，右 " + numWidth + " pt");
+
+  var ok = 0;
+  var fail = 0;
+  for (var ti = 0; ti < targets.length; ti++) {
+    var t = targets[ti].table;
+    var tnums = targets[ti].numbers;
+    var wr = run(function () {
+      t.Cell(1, 2).Width = numWidth;
+      t.Cell(1, 1).Width = leftWidth;
+      return true;
+    });
+    if (wr.ok) {
+      ok++;
+      var label = (tnums.length > 0 ? tnums[0].name : "表格");
+      if (tnums.length > 1) label += " 等 " + tnums.length + " 个编号";
+      log("INFO", "  已调整：" + label);
+    } else {
+      fail++;
+      log("WARN", "  调整失败：" + (tnums.length > 0 ? tnums[0].name : "表格") +
+        "：" + wr.error);
+    }
+    reportProgress(ti + 1, targets.length, "适配列宽 " + (ti + 1) + "/" + targets.length);
+  }
+
+  alert("适配编号列宽完成：\r范围：" + scopeText +
+    "\r表格 " + ok + " 个，失败 " + fail + " 个，最长编号 " + maxChars + " 个字符。");
 }
 
 async function runRenumber(doc) {
@@ -2847,10 +3042,10 @@ async function runRenumber(doc) {
   if (samePara < 0) samePara = 0;
 
   var msg = "共找到 " + list.length + " 个带编号的公式：\r" +
-    "已有编号表 " + collected.existingTables + " 个；同段旧号 " + samePara +
+    "已有编号表 " + collected.existingTables + " 个（本次跳过，只在末尾更新编号域）；同段旧号 " + samePara +
     " 个；跨段旧号 " + collected.crossParaCount + " 个。\r" +
     "混排需拆分 " + collected.mixedCount + " 个，行内公式 " + collected.inlineCount + " 个。\r\r" +
-    "将重建这些公式的编号，建议先备份。\r\r点“确定”继续，点“取消”放弃。";
+    "将重建非本工具编号的公式，建议先备份。\r\r点“确定”继续，点“取消”放弃。";
 
   var preview = "";
   var pv = Math.min(5, list.length);
@@ -2880,7 +3075,8 @@ async function runRenumber(doc) {
   var res = await renumberAll(doc, collected);
   if (res.cancelled) return;
 
-  alert("全文重编号完成：\r编号 " + res.count + " 个，失败 " + res.failed + " 个，刷新引用 " + res.refs + " 个。");
+  alert("全文重编号完成：\r新建编号 " + res.count + " 个，跳过已编号表 " + (res.skipped || 0) +
+    " 个，失败 " + res.failed + " 个，刷新引用 " + res.refs + " 个。");
 }
 
 function runUpdateRefs(doc) {
@@ -2964,8 +3160,8 @@ async function runRefresh(doc) {
     if (resScan.cancelled) return;
 
     alert("当前章节重编号完成：\r章节：" + curChapter +
-      "\r公式 " + resScan.count + " 个，失败 " + resScan.failed +
-      " 个，刷新引用 " + resScan.refs + " 个。");
+      "\r新建编号 " + resScan.count + " 个，跳过已编号表 " + (resScan.skipped || 0) +
+      " 个，失败 " + resScan.failed + " 个，刷新引用 " + resScan.refs + " 个。");
     return;
   }
 
@@ -2991,10 +3187,37 @@ async function runRefresh(doc) {
   if (res.cancelled) return;
 
   alert("刷新完成：\r范围：" + (scope === "chapter" ? "当前章节 " + curChapter : "全文") +
-    "\r公式 " + res.count + " 个，失败 " + res.failed + " 个，刷新引用 " + res.refs + " 个。");
+    "\r跳过已编号表 " + (res.skipped || 0) + " 个并更新其编号域，失败 " +
+    res.failed + " 个，刷新引用 " + res.refs + " 个。");
 }
 
+// 单公式路径也套用批量路径的重排抑制：关闭自动分页/拼写检查并禁止屏幕刷新，
+// 避免每次表格属性写入都触发整篇分页（大文档可达数秒）。
 function runCurrent(doc) {
+  var sv = null;
+  try {
+    var v = Application.ScreenUpdating;
+    if (v !== undefined && v !== null) sv = !!v;
+  } catch (e0) {}
+  try { Application.ScreenUpdating = false; } catch (e1) {}
+
+  var heavy = null;
+  try { heavy = pauseHeavyUpdates(); } catch (e2) {}
+  if (heavy) {
+    log("INFO", "性能开关：" + (heavy.applied.length ? heavy.applied.join("，") : "无"));
+  }
+
+  try {
+    return runCurrentInner(doc);
+  } finally {
+    try { resumeHeavyUpdates(heavy); } catch (e3) {}
+    if (sv !== null) {
+      try { Application.ScreenUpdating = sv; } catch (e4) {}
+    }
+  }
+}
+
+function runCurrentInner(doc) {
   var sr = run(function () { return activeSelection(); });
   if (!sr.ok || !sr.value) {
     alert("无法获取光标位置");
@@ -3082,8 +3305,8 @@ function runCurrent(doc) {
     return;
   }
 
-  var tCount = run(function () { return p.Range.Tables.Count; });
-  if (tCount.ok && Number(tCount.value) > 0) {
+  var tCount = run(function () { return rangeInTable(p.Range); });
+  if (tCount.ok && tCount.value) {
     var ours = getOurTableInfo(p, doc);
     if (ours) {
       var b = findBookmark(doc, ours.bookmarkName);
@@ -3150,13 +3373,11 @@ function runCurrent(doc) {
 
   var f = { para: 0, p: p, om: target, kind: "plain", h1: "", h2: "",
     wxml: isoWxml, extraP: isoExtraP };
-  var tStage = Date.now();
   var table = preparePlainFormula(doc, f);
   if (!table) {
     alert("公式转为两栏表格失败，请查看宏日志");
     return;
   }
-  log("INFO", "建表完成，用时 " + (Date.now() - tStage) + "ms");
 
   var maxChars = 10;
   var items = listOurBookmarks(doc);
@@ -3164,9 +3385,7 @@ function runCurrent(doc) {
     if (items[k].text.length > maxChars) maxChars = items[k].text.length;
   }
 
-  tStage = Date.now();
-  applyTableLayout(doc, table, maxChars);
-  log("INFO", "排版完成，用时 " + (Date.now() - tStage) + "ms");
+  applyTableLayout(doc, table, maxChars, null);
 
   var nextId = maxBookmarkId(doc) + 1;
   var name = makeBookmarkName(nextId);
@@ -3174,23 +3393,27 @@ function runCurrent(doc) {
   if (CFG.mode === "continuous" && listOurBookmarks(doc).length === 0) {
     startValue = CFG.start;
   }
-  tStage = Date.now();
   var field = writeNumberCell(doc, table, name, CFG.level, startValue);
   if (!field) {
     alert("写入编号失败，请查看宏日志。\r表格已生成但右列为空，可删除后重试。");
     return;
   }
-  log("INFO", "写入编号完成，用时 " + (Date.now() - tStage) + "ms");
 
   var shown = "";
   try { shown = String(table.Cell(1, 2).Range.Text).replace(/[\r\u0007]/g, ""); } catch (eShow) {}
 
   log("INFO", "当前公式已编号：" + shown + "，书签：" + name);
 
-  // 让 SEQ/STYLEREF 计数器更新到最新位置
-  tStage = Date.now();
-  updateOurSeqFields(doc);
-  log("INFO", "更新编号域完成，用时 " + (Date.now() - tStage) + "ms");
+  // 删除原位建表遗留的空段落标记（相邻表格会被 WPS 合并）
+  removeLeftoverParagraph(doc, table);
+
+  // 只更新新编号之后的域：新编号的域在写入时已更新，前面的域不受影响
+  var since = -1;
+  try {
+    var nb = findBookmark(doc, name);
+    if (nb) since = Number(nb.Range.Start);
+  } catch (eSince) {}
+  updateOurSeqFields(doc, since);
 
   // —— 旧编号引用处理：域引用靠重建同名书签修好，纯文本引用不替换 ——
   var needRepoint = [];
@@ -3212,9 +3435,6 @@ function runCurrent(doc) {
     log("INFO", "单公式：修复 " + needRepoint.length + " 个旧书签的域引用");
     repointRefFields(doc, singleRefMap, {});
   }
-
-  tStage = Date.now();
-  log("INFO", "旧编号引用处理完成，用时 " + (Date.now() - tStage) + "ms");
 }
 
 function findControlInCollection(controls, depth) {
@@ -3376,7 +3596,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-12-03-v47（功能区按钮在加载项页面直接执行；后台页面跳过 setTimeout 让步；建表后清理单元格继承的样式与列表编号）");
+  log("INFO", "EQNUM 版本：2026-12-05-v76（功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；移除计时调试代码）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();
@@ -3397,6 +3617,7 @@ async function main() {
     else if (mode === "refresh") return await runRefresh(doc);
     else if (mode === "insertref") return await runInsertRef(doc);
     else if (mode === "updaterefs") return await runUpdateRefs(doc);
+    else if (mode === "reflowwidths") return await runReflowWidths(doc);
     else alert("未知操作：" + mode);
   } catch (e) {
     alert("执行异常：" + errText(e));

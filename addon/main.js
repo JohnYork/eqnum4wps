@@ -7,7 +7,7 @@
  */
 
 var EQNUM_ADDON_VERSION = "0.2.10";
-var EQNUM_ADDON_BUILD = 1;
+var EQNUM_ADDON_BUILD = 31;
 var g_ribbonUI = null;
 
 // 诊断：每个功能区回调都先 alert 一下，便于定位问题（稳定后关闭）
@@ -53,6 +53,7 @@ function GetImage(control) {
   var file = "";
   if (id === "btnCurrent") file = "images/eqnum-current.png";
   else if (id === "btnInsertRef") file = "images/eqnum-insert-ref.png";
+  else if (id === "btnReflowWidths") file = "images/eqnum-reflow-widths.png";
   if (!file) return "";
   try { console.log("[EQNUM] GetImage " + id + " -> " + file); } catch (e2) {}
   return file;
@@ -190,6 +191,7 @@ function eqnumRunHere(action, scope, label) {
   }
   else if (action === "insertref") fn = window.EQNUM_INSERT_REF;
   else if (action === "updaterefs") fn = window.EQNUM_UPDATE_REFS;
+  else if (action === "reflowwidths") fn = window.EQNUM_REFLOW_WIDTHS;
 
   if (typeof fn !== "function") {
     eqnumStatus("核心逻辑未加载，无法执行：" + (label || action));
@@ -244,6 +246,10 @@ function OnBtnInsertRef() {
 function OnBtnUpdateRefs() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：刷新引用"); } catch (e) {}
   eqnumDispatch("updaterefs", "", "刷新引用");
+}
+function OnBtnReflowWidths() {
+  try { if (EQNUM_DIAG) alert("[EQNUM] 点击：适配编号列宽"); } catch (e) {}
+  eqnumDispatch("reflowwidths", "", "适配编号列宽");
 }
 function OnBtnSettings() {
   try { if (EQNUM_DIAG) alert("[EQNUM] 点击：编号设置"); } catch (e) {}

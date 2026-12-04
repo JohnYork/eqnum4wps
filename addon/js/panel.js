@@ -8,7 +8,7 @@
  */
 
 var EQNUM_PANEL_VERSION = "0.2.10";
-var EQNUM_PANEL_BUILD = 1;
+var EQNUM_PANEL_BUILD = 31;
 var MAX_LOG_LINES = 1500;
 var g_busy = false;
 var g_progText = "";
@@ -92,6 +92,52 @@ function appendLog(item) {
   area.scrollTop = area.scrollHeight;
 }
 
+// 把日志窗格里的文本整段复制到剪贴板，便于贴到编辑器里分析
+function copyLog() {
+  var area = $("logArea");
+  var lines = [];
+  if (area) {
+    for (var i = 0; i < area.childNodes.length; i++) {
+      var n = area.childNodes[i];
+      if (n && n.textContent) lines.push(n.textContent);
+    }
+  }
+  var text = lines.join("\n");
+  if (!text) {
+    appendLog({ text: "日志为空，没有可复制的内容", level: "warn" });
+    return;
+  }
+
+  function done(ok) {
+    appendLog({
+      text: ok ? ("日志已复制（" + text.length + " 字符）") : "复制失败，请手动选择日志文本复制",
+      level: ok ? "info" : "warn"
+    });
+  }
+
+  function fallback() {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (eC) {}
+    try { document.body.removeChild(ta); } catch (eR) {}
+    done(ok);
+  }
+
+  try {
+    if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+      return;
+    }
+  } catch (e0) {}
+  fallback();
+}
+
 // 核心逻辑（wps-eqnum.js）通过该回调上报进度：done/total 为已处理数/总数，
 // total <= 0 表示当前阶段总量未知，只在文字上提示。
 function setProgress(done, total, text) {
@@ -121,7 +167,7 @@ window.EQNUM_PROGRESS = setProgress;
 
 function setBusy(busy, label) {
   g_busy = !!busy;
-  var ids = ["btnCurrent", "btnChapter", "btnRenumber", "btnInsertRef", "btnUpdateRefs", "btnStats"];
+  var ids = ["btnCurrent", "btnChapter", "btnRenumber", "btnInsertRef", "btnUpdateRefs", "btnReflowWidths", "btnStats"];
   for (var i = 0; i < ids.length; i++) {
     var el = $(ids[i]);
     if (el) el.disabled = g_busy;
@@ -320,6 +366,7 @@ function actionLabel(kind, scope) {
   }
   if (kind === "insertref") return "插入引用";
   if (kind === "updaterefs") return "刷新引用";
+  if (kind === "reflowwidths") return "适配编号列宽";
   return kind;
 }
 
@@ -417,6 +464,7 @@ function runAction(kind, scope) {
       }
       else if (kind === "insertref") ret = window.EQNUM_INSERT_REF();
       else if (kind === "updaterefs") ret = window.EQNUM_UPDATE_REFS();
+      else if (kind === "reflowwidths") ret = window.EQNUM_REFLOW_WIDTHS();
     } catch (e) {
       appendLog({ text: "执行异常：" + uiErr(e), level: "err" });
       finish();
@@ -465,13 +513,15 @@ function bind() {
   $("btnClearLog").onclick = function () {
     $("logArea").innerHTML = "";
   };
+  $("btnCopyLog").onclick = copyLog;
 
-  // 5 个主操作按钮
+  // 6 个主操作按钮
   $("btnCurrent").onclick = function () { runAction("current"); };
   $("btnChapter").onclick = function () { runAction("refresh", "3"); };  // 扫描并重编号当前章节
   $("btnRenumber").onclick = function () { runAction("renumber"); };
   $("btnInsertRef").onclick = function () { runAction("insertref"); };
   $("btnUpdateRefs").onclick = function () { runAction("updaterefs"); };
+  $("btnReflowWidths").onclick = function () { runAction("reflowwidths"); };
 
   $("btnCancel").onclick = function () {
     if (!g_busy) return;
