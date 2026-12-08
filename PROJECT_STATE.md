@@ -376,7 +376,7 @@
 - 核心唯一实现：`src/wps-eqnum.js`（版本日志 `2026-12-07-v78`）；`addon/js/wps-eqnum.js` 只是 `install.sh` / `package.sh` 生成的副本，**不要直接改**
 - 加载项：`addon/main.js`（0.2.10 build 33）、`addon/js/panel.js`（0.2.10 build 33）、`addon/js/shim.js`、`addon/ui/panel.html`、`addon/index.html`、`addon/ribbon.xml`、`addon/images/eqnum-reflow-widths.png`
 - 安装包：`dist/eqnum-0.2.10-build33-linux.tar.gz` / `.zip`；安装目录 `~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`
-- 提交：0.2.10 build 1 为 `4b2e97a`；build 2–30 已提交为 `7fe1499`；build 31–33 未提交
+- 提交：0.2.10 build 1 为 `4b2e97a`；build 2–31 为 `7fe1499`；build 32–33 为 `a86d0c4`
 
 **本轮修复/改动**
 1. 编号后样式被覆盖（build 13 初修，0.2.10 build 1 补全）：表格建在下一段段首，WPS 会把下一段的段落样式与列表编号复制进两个单元格；下一行是标题时公式被染成标题，下一行是「编号」样式时公式带上相同的编号。做法：`preparePlainFormula` 建表前记录公式原段落样式 `srcStyle`，建表后与 `InsertXML` 后各调用一次 `resetCellParagraphs`：先用 `Range.ListFormat.RemoveNumbers()` 移除列表编号，再把单元格内每个段落 `Style` 设为 `srcStyle`（失败回退「正文」→「Normal」）。
