@@ -8,7 +8,7 @@
  */
 
 var EQNUM_PANEL_VERSION = "0.2.10";
-var EQNUM_PANEL_BUILD = 31;
+var EQNUM_PANEL_BUILD = 33;
 var MAX_LOG_LINES = 1500;
 var g_busy = false;
 var g_progText = "";

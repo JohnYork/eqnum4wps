@@ -370,13 +370,13 @@
 - 已验证：单公式编号全阶段、本章重编号批量路径、引用 F9 更新、引用点击不再弹公式编辑器
 - 版本约定：功能未稳定前保持主版本号，只递增 `EQNUM_ADDON_BUILD`（面板标题、安装日志、安装包名均带 build）；0.2.10 起 build 号重新从 1 计数
 
-## 13. 当前状态：0.2.10 build 31（2026-12-05）
+## 13. 当前状态：0.2.10 build 33（2026-12-07）
 
 **代码位置**
-- 核心唯一实现：`src/wps-eqnum.js`（版本日志 `2026-12-05-v76`）；`addon/js/wps-eqnum.js` 只是 `install.sh` / `package.sh` 生成的副本，**不要直接改**
-- 加载项：`addon/main.js`（0.2.10 build 31）、`addon/js/panel.js`（0.2.10 build 31）、`addon/js/shim.js`、`addon/ui/panel.html`、`addon/index.html`、`addon/ribbon.xml`、`addon/images/eqnum-reflow-widths.png`
-- 安装包：`dist/eqnum-0.2.10-build31-linux.tar.gz` / `.zip`；安装目录 `~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`
-- 提交：0.2.10 build 1 为 `4b2e97a`；build 2–31 均未提交（build 5 功能验收通过；build 6–31 为性能优化/观测/新功能）
+- 核心唯一实现：`src/wps-eqnum.js`（版本日志 `2026-12-07-v78`）；`addon/js/wps-eqnum.js` 只是 `install.sh` / `package.sh` 生成的副本，**不要直接改**
+- 加载项：`addon/main.js`（0.2.10 build 33）、`addon/js/panel.js`（0.2.10 build 33）、`addon/js/shim.js`、`addon/ui/panel.html`、`addon/index.html`、`addon/ribbon.xml`、`addon/images/eqnum-reflow-widths.png`
+- 安装包：`dist/eqnum-0.2.10-build33-linux.tar.gz` / `.zip`；安装目录 `~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`
+- 提交：0.2.10 build 1 为 `4b2e97a`；build 2–30 已提交为 `7fe1499`；build 31–33 未提交
 
 **本轮修复/改动**
 1. 编号后样式被覆盖（build 13 初修，0.2.10 build 1 补全）：表格建在下一段段首，WPS 会把下一段的段落样式与列表编号复制进两个单元格；下一行是标题时公式被染成标题，下一行是「编号」样式时公式带上相同的编号。做法：`preparePlainFormula` 建表前记录公式原段落样式 `srcStyle`，建表后与 `InsertXML` 后各调用一次 `resetCellParagraphs`：先用 `Range.ListFormat.RemoveNumbers()` 移除列表编号，再把单元格内每个段落 `Style` 设为 `srcStyle`（失败回退「正文」→「Normal」）。
@@ -433,6 +433,19 @@
 - build 29：仅把按钮名从「重排编号列宽」改为「适配编号列宽」（功能区、面板、日志、状态文字同步），逻辑不变。
    - 30：①「适配编号列宽」改为 large 按钮并加图标 `images/eqnum-reflow-widths.png`（`GetImage` 映射 `btnReflowWidths`）；②删除全部计时探测代码：`applyTableLayout` 的 `mark()/verbose` 分项、批量循环的 `Date.now()` 分项与 `sum*` 汇总、单公式 `tStage` 阶段计时、域更新/引用更新中的耗时告警与“用时”日志；保留总量状态与“性能开关/屏幕更新”运行日志。
    - 31：功能区顺序调整——把「适配编号列宽」移到「刷新引用」之前，使无图标的「刷新引用」「编号设置」相邻并显示在同一列；仅改 `ribbon.xml`，核心逻辑不变。
+   - 32（当前，修 BUG）：多章节文档从第二个带公式章节起，旧编号删除不净（残留 `3.1)` 等域残片，导致新 SEQ 编号跳号）。修复：
+     - `removeOldNumber` 定位旧编号段落改为**按编号范围实时定位**（`doc.Range(rs,rs).Paragraphs.Item(1)`），不再优先使用可能失效的 `trail.nextPara`；
+     - 新增 `paragraphHoldsOnlyNumber()`：用「段落内无公式/嵌入对象 + 编号范围落在该段内」判断整段是否只剩编号，绕开 WPS 可能把域标记算进 `Range.Text` 导致 `paragraphOnlyNumber` 误判的路径，命中后整段删除；
+     - 重编号循环在删号前用当前 `OMath` 重新执行 `findTrailingNumber`，扫描阶段缓存的范围失效时回退旧结果。
+- 待验证（0.2.10 build 32）：用 `文档测试.docx` 从第 1 章起逐章「本章重编号」，再全文重编号；每章只应保留两栏编号表，不应再有 `x.y)` 独立段落；编号应连续（不再出现 (3.1)、(3.3) 跳号）。
+- 33（当前，修 BUG）：本章重编号破坏原有编号引用（`REF _RefXXXX` 报未找到引用源）。分析 `编号后破坏引用.docx`：新编号表右栏没有任何 `_Ref`/`EQNUM_NUM_` 书签，正文 REF 域仍指向旧 `_Ref209188946/957`，只剩缓存结果。根因：WPS 书签集合可能屏蔽下划线开头的隐藏 `_RefXXXX`，`bookmarksInRange` 捕获为空 → 删旧编号整段后书签消失且未重建/未改指。修复：
+     - 新增 `bookmarkNamesFromParagraphXml()`：从旧编号段落 `WordOpenXML` 中提取 `bookmarkStart` 名称（过滤 `EQNUM_`/`_GoBack`/`_Toc`），书签集合为空时兜底；
+     - 章节扫描与单公式路径均接入该兜底；
+     - `readdRefBookmarks` 增加“重建后复核 `Bookmarks.Exists`”，未生效则计入失败并交由 `repointRefFields` 改写 REF 域；
+     - 写号时若书签范围无效或创建后不存在，输出 WARN/FAIL，不再静默；
+     - 引用修复前检查新 `EQNUM_NUM_` 书签是否存在，避免改指到不存在的目标。
+- 待验证（0.2.10 build 33）：用干净文档跑「本章重编号」，正文「式(1.5)」等 REF 域在 `更新引用`/`更新域` 后仍能正确显示；日志应出现“重建原生书签”或“域引用修复”，不再出现“新编号书签不存在”。
+- 未修复（已记录）：大规模文档第二个带公式章节起，「本章重编号」后编号表格可能残留公式编辑框（表格内仍有 OMath），复现耗时较长，规律待查；已确认 `异常大文档片段.docx` 是旧版本产物，右栏编号整体落在 7 个 `m:oMath` 里。
 - 待验证（0.2.10 build 27）：对混合文档跑“全文重编号”，本工具已生成的编号表应逐条打印“已是本工具编号表，跳过”，不再出现这些表的“排版/写号”分项；结束时统一更新一次编号域，编号与引用正确。
 - 待决（build 23 之后）：大文档宽度写入仍约 10 秒（WPS 整篇重排），XML 建表已排除。可选：①接受每次编号一次重排；②改“制表位 + 右对齐编号”的无表格版式；③先测小文档与批量，确认耗时与文档规模的关系再定。
 - 待验证（全路径回归）：统一建表流程后，下一段为普通文本、章节末尾、文档末尾等场景的编号仍正常，空段落标记均被清理。

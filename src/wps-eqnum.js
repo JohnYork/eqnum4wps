@@ -288,6 +288,25 @@ function paragraphOnlyNumber(p, numberText) {
   return clean.length > 0 && clean === num;
 }
 
+// 旧编号单独成段时判断整段是否只剩编号。
+// 不依赖 Range.Text（WPS 可能把域代码/域标记算进文本），改用位置关系：
+// findTrailingNumber 已确认编号前后只有空白/分隔符，且段落内没有公式或嵌入对象，
+// 只要编号范围落在该段落内，就可以整段删除。
+function paragraphHoldsOnlyNumber(p, trail) {
+  if (!p || !trail || !trail.range) return false;
+  try {
+    if (Number(p.Range.OMaths.Count) > 0) return false;
+    if (Number(p.Range.InlineShapes.Count) > 0) return false;
+    var ps = Number(p.Range.Start);
+    var pe = Number(p.Range.End);
+    var rs = Number(trail.range.Start);
+    var re = Number(trail.range.End);
+    return (rs >= ps && re <= pe);
+  } catch (e) {
+    return false;
+  }
+}
+
 // 判断段落是否只剩旧编号的残片，例如 "(1.1)" 被删成 "1.1)"
 function paragraphHasNumberRemnant(p, numberText) {
   var raw = "";
@@ -1447,6 +1466,15 @@ function collectFormulas(doc, options) {
       var trs = Number(trail.range.Start);
       var tre = Number(trail.range.End);
       oldRefBms = bookmarksInRange(doc, trs, tre);
+      if (oldRefBms.length === 0) {
+        // WPS 可能屏蔽以下划线开头的隐藏书签（_RefXXXX），再从句子的 XML 里找一次
+        try {
+          var npForBm = trail.sameParagraph
+            ? doc.Range(trs, trs).Paragraphs.Item(1)
+            : trail.range.Paragraphs.Item(1);
+          oldRefBms = bookmarkNamesFromParagraphXml(npForBm);
+        } catch (eBmX) {}
+      }
       if (oldRefBms.length > 0) {
         log("INFO", "段 #" + i + " 旧编号 " + trail.text + " 上有原生书签：" + oldRefBms.join(", "));
       }
@@ -1642,8 +1670,16 @@ function removeOldNumber(doc, trail, label) {
   var removedWhole = false;
   var tag = label ? "（" + label + "）" : "";
 
-  // 旧编号所在段落：优先用实时段落对象，避免编辑后段落序号失效
+  // 旧编号所在段落：优先按编号范围实时定位，避免编辑后段落对象失效
   function numberParagraph() {
+    var rs = -1;
+    try { rs = Number(trail.range.Start); } catch (eR0) {}
+    if (rs >= 0) {
+      try {
+        var byPos = doc.Range(rs, rs).Paragraphs.Item(1);
+        if (byPos) return byPos;
+      } catch (eR1) {}
+    }
     if (trail.nextPara) return trail.nextPara;
     if (trail.paraIndex > 0) {
       try { return doc.Paragraphs.Item(trail.paraIndex); } catch (eNP0) {}
@@ -1655,7 +1691,7 @@ function removeOldNumber(doc, trail, label) {
   if (!trail.sameParagraph) {
     var np0 = numberParagraph();
 
-    if (np0 && paragraphOnlyNumber(np0, trail.text)) {
+    if (np0 && (paragraphHoldsOnlyNumber(np0, trail) || paragraphOnlyNumber(np0, trail.text))) {
       var wp = run(function () { np0.Range.Delete(); return true; });
       if (wp.ok) {
         removedWhole = true;
@@ -1815,6 +1851,11 @@ function writeNumberCell(doc, table, name, level, startValue, deferUpdate) {
     if (!br.ok) {
       log("WARN", "书签创建失败 " + name + "：" + br.error);
     } else {
+      var bmOk = false;
+      try { bmOk = !!doc.Bookmarks.Exists(name); } catch (eBmOk) {}
+      if (!bmOk) {
+        log("FAIL", "书签创建后不存在 " + name + "，编号引用将无法建立");
+      }
       // 诊断：确认书签只包住编号文字，不包含公式对象
       try {
         var bmObj = doc.Bookmarks.Item(name);
@@ -1829,6 +1870,8 @@ function writeNumberCell(doc, table, name, level, startValue, deferUpdate) {
         }
       } catch (eBm3) {}
     }
+  } else {
+    log("WARN", "编号书签范围无效（" + bStart + ".." + bEnd + "），未创建 " + name);
   }
 
   run(function () { cell.Range.ParagraphFormat.Alignment = 2; return true; });
@@ -2256,9 +2299,23 @@ function readdRefBookmarks(doc, oldNames, newName) {
       // 同名书签可能残留（旧段落未删净），先删再建
       try { if (doc.Bookmarks.Exists(nm)) doc.Bookmarks.Item(nm).Delete(); } catch (eD) {}
       doc.Bookmarks.Add(nm, doc.Range(ns, ne));
-      res.okNames[nm] = true;
-      res.added++;
-    } catch (e2) { res.failed++; }
+      // Add 在部分 WPS 版本上对下划线开头的隐藏书签不生效，必须复核
+      var ok = false;
+      try { ok = !!doc.Bookmarks.Exists(nm); } catch (eCk) {}
+      if (!ok) {
+        try { ok = Number(doc.Bookmarks.Item(nm).Start) >= 0; } catch (eCk2) {}
+      }
+      if (ok) {
+        res.okNames[nm] = true;
+        res.added++;
+      } else {
+        res.failed++;
+        log("WARN", "重建原生书签未生效：" + nm);
+      }
+    } catch (e2) {
+      res.failed++;
+      log("WARN", "重建原生书签失败：" + nm + "（" + errText(e2) + "）");
+    }
   }
   return res;
 }
@@ -2373,6 +2430,35 @@ function bookmarksInRange(doc, start, end) {
     log("WARN", "Bookmarks.Item(索引) 有 " + itemFail + " 次失败，共 " + total + " 个书签");
   }
 
+  return out;
+}
+
+// 从段落 XML 中提取书签名（含 WPS 书签集合里看不到的隐藏 _RefXXXX）。
+// 删掉旧编号整段后书签会一起消失，正文 REF 域就会变成无来源引用；
+// 某些 WPS 版本会屏蔽以下划线开头的隐藏书签，此时只能从 XML 里找。
+function bookmarkNamesFromParagraphXml(p) {
+  var out = [];
+  if (!p) return out;
+  var xml = "";
+  try {
+    var w = p.Range.WordOpenXML;
+    xml = (typeof w === "function") ? String(w.call(p.Range)) : String(w);
+  } catch (e0) {
+    return out;
+  }
+  if (!xml) return out;
+
+  var seen = {};
+  var re = /<(?:[A-Za-z0-9_.-]+:)?bookmarkStart\b[^>]*?\b(?:[A-Za-z0-9_.-]+:)?name\s*=\s*"([^"]+)"/g;
+  var m;
+  while ((m = re.exec(xml))) {
+    var nm = m[1];
+    if (!nm || seen[nm]) continue;
+    if (nm.indexOf("EQNUM_") === 0) continue;
+    if (nm === "_GoBack" || nm.indexOf("_Toc") === 0) continue;
+    seen[nm] = true;
+    out.push(nm);
+  }
   return out;
 }
 
@@ -2766,15 +2852,29 @@ async function renumberAll(doc, collected, options) {
       }
 
       if (f.kind === "plain") {
-        if (f.trailingRange) {
-          // 旧编号一律删除，不做“合并进公式段”：WPS 上文本替换会留下残片/破坏结构
-          status("段 #" + f.para + "：删除旧编号");
-          removeOldNumber(doc, {
-            range: f.trailingRange,
+        // 倒序处理时，扫描阶段缓存的段落/范围对象可能已随前面的编辑失效；
+        // 先用当前公式对象重新定位旧编号，找不到再回退到扫描结果。
+        var freshP = null;
+        try { freshP = f.om.Range.Paragraphs.Item(1); } catch (eFP) {}
+        var freshTrail = freshP ? findTrailingNumber(doc, freshP, f.om, 0) : null;
+
+        var useTrail = null;
+        if (freshTrail && freshTrail.found && freshTrail.range) {
+          useTrail = freshTrail;
+        } else if (f.trailingRange) {
+          useTrail = {
+            found: true,
             text: f.trailing || "",
+            range: f.trailingRange,
             sameParagraph: !!f.trailingSame,
-            paraIndex: f.trailingPara || 0
-          }, "重编号");
+            paraIndex: f.trailingPara || 0,
+            nextPara: null
+          };
+        }
+
+        if (useTrail) {
+          status("段 #" + f.para + "：删除旧编号");
+          removeOldNumber(doc, useTrail, "重编号");
           try { f.p = f.om.Range.Paragraphs.Item(1); } catch (eRe) {}
         }
 
@@ -2853,6 +2953,13 @@ async function renumberAll(doc, collected, options) {
       if (!fe.oldRefBms || fe.oldRefBms.length === 0) continue;
       if (!fe.bookmarkName) continue;
       if (!fe.doneOk) continue;   // 编号写入失败的条目，新书签并不存在
+
+      var newBmOk = false;
+      try { newBmOk = !!doc.Bookmarks.Exists(fe.bookmarkName); } catch (eNB) {}
+      if (!newBmOk) {
+        log("WARN", "新编号书签不存在，跳过引用修复：" + fe.bookmarkName);
+        continue;
+      }
 
       // 首选：在新编号上重建同名原生书签，正文引用无需改写
       var rr = readdRefBookmarks(doc, fe.oldRefBms, fe.bookmarkName);
@@ -3333,6 +3440,12 @@ function runCurrentInner(doc) {
       try {
         oldRefBms = bookmarksInRange(doc,
           Number(trail.range.Start), Number(trail.range.End));
+        if (oldRefBms.length === 0) {
+          try {
+            oldRefBms = bookmarkNamesFromParagraphXml(
+              trail.range.Paragraphs.Item(1));
+          } catch (eBmX2) {}
+        }
         if (oldRefBms.length > 0) {
           log("INFO", "当前公式旧编号 " + oldTrailText +
             " 上有原生书签：" + oldRefBms.join(", "));
@@ -3596,7 +3709,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-12-05-v76（功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；移除计时调试代码）");
+  log("INFO", "EQNUM 版本：2026-12-07-v78（功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；修复多章节文档旧编号删除不净、旧编号隐藏书签导致引用失效）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();

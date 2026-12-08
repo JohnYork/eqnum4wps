@@ -7,7 +7,7 @@
  */
 
 var EQNUM_ADDON_VERSION = "0.2.10";
-var EQNUM_ADDON_BUILD = 31;
+var EQNUM_ADDON_BUILD = 33;
 var g_ribbonUI = null;
 
 // 诊断：每个功能区回调都先 alert 一下，便于定位问题（稳定后关闭）
