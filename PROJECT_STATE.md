@@ -366,17 +366,17 @@
 - 混排拆分（v34）：行内公式先转显示公式；拆分后按“原对象 → 位置 → 附近 → 全文最近”逐级找回公式；清理零宽字符/对象占位符，避免把成功拆分误判为混排
 - 拆分校验（v36）：拆段前记录 OMath 的 `WordOpenXML` 与文本；拆段后先在同段±2 段内按 XML/文本核对，找不到才全文搜索（>4000 公式跳过）。搬运公式直接使用拆段前记录的 XML，避免拆碎后只搬到碎片；若碎片段落已无正文则自动清理
 - 选中公式与拆段（v41）：参照公式在拆段前记录（文本 + oMath 本体 XML）；**正文内不做行内→显示转换**（WPS 转换会插入软回车，导致公式看似独立成行却仍在同段），改为在“公式前正文末字符之后 / 公式后正文首字符之前”插入段落标记，失败才回退 `OMath.InsertParagraphBefore/After`，再把残留软回车替换为 `\r`；显示转换推迟到公式进入表格左栏之后执行。拆段后继续用同一 OMath 对象读 `Range` 定位，按本体 XML/文本核对，搜索仅作兜底
-- 安装位置：`~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`，`publish.xml` 条目 `version="0.2.10"`
+- 安装位置：`~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.11`，`publish.xml` 条目 `version="0.2.11"`
 - 已验证：单公式编号全阶段、本章重编号批量路径、引用 F9 更新、引用点击不再弹公式编辑器
-- 版本约定：功能未稳定前保持主版本号，只递增 `EQNUM_ADDON_BUILD`（面板标题、安装日志、安装包名均带 build）；0.2.10 起 build 号重新从 1 计数
+- 版本约定：功能未稳定前保持主版本号，只递增 `EQNUM_ADDON_BUILD`（面板标题、安装日志、安装包名均带 build）；0.2.10 与 0.2.11 均从 build 1 开始计数
 
-## 13. 当前状态：0.2.10 build 33（2026-12-07）
+## 13. 当前状态：0.2.11 build 1（2026-12-12）
 
 **代码位置**
-- 核心唯一实现：`src/wps-eqnum.js`（版本日志 `2026-12-07-v78`）；`addon/js/wps-eqnum.js` 只是 `install.sh` / `package.sh` 生成的副本，**不要直接改**
-- 加载项：`addon/main.js`（0.2.10 build 33）、`addon/js/panel.js`（0.2.10 build 33）、`addon/js/shim.js`、`addon/ui/panel.html`、`addon/index.html`、`addon/ribbon.xml`、`addon/images/eqnum-reflow-widths.png`
-- 安装包：`dist/eqnum-0.2.10-build33-linux.tar.gz` / `.zip`；安装目录 `~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.10`
-- 提交：0.2.10 build 1 为 `4b2e97a`；build 2–31 为 `7fe1499`；build 32–33 为 `a86d0c4`
+- 核心唯一实现：`src/wps-eqnum.js`（版本日志 `2026-12-12-v80`）；`addon/js/wps-eqnum.js` 只是 `install.sh` / `package.sh` 生成的副本，**不要直接改**
+- 加载项：`addon/main.js`（0.2.11 build 1）、`addon/js/panel.js`（0.2.11 build 1）、`addon/js/shim.js`、`addon/ui/panel.html`、`addon/index.html`、`addon/ribbon.xml`、`addon/images/eqnum-reflow-widths.png`
+- 安装包：`dist/eqnum-0.2.11-build1-linux.tar.gz` / `.zip`；安装目录 `~/.local/share/Kingsoft/wps/jsaddons/eqnum_0.2.11`
+- 提交：0.2.10 build 1 为 `4b2e97a`；build 2–31 为 `7fe1499`；build 32–33 为 `a86d0c4`；0.2.11 build 1 为本次提交
 
 **本轮修复/改动**
 1. 编号后样式被覆盖（build 13 初修，0.2.10 build 1 补全）：表格建在下一段段首，WPS 会把下一段的段落样式与列表编号复制进两个单元格；下一行是标题时公式被染成标题，下一行是「编号」样式时公式带上相同的编号。做法：`preparePlainFormula` 建表前记录公式原段落样式 `srcStyle`，建表后与 `InsertXML` 后各调用一次 `resetCellParagraphs`：先用 `Range.ListFormat.RemoveNumbers()` 移除列表编号，再把单元格内每个段落 `Style` 设为 `srcStyle`（失败回退「正文」→「Normal」）。
@@ -424,6 +424,13 @@
      - `shim.js` 保留原生 `alert` 为 `window.__EQNUM_NATIVE_ALERT`，核心新增 `popupAlert()`：取消类提示在面板隐藏（功能区直跑）时也能真正弹窗。
    - 已知实测（98 公式中等文档，build 25）：总 225408ms，平均 2300ms/个；旧号 73724、拆分 229、转表 17523、排版 118401、写号 4541、清理 164、让步 9759、其余 1067。结论：域更新（961ms）与清理/日志均非瓶颈，瓶颈是“已有表的列宽重写”和“删旧号重写”。
    - 性能结论：第一次重编号的「排版」约等于“每个新建表触发一次全文重排”，减少属性写入只会把重排转移到剩余的第一个几何写入，微优化无收益；超大文档（9200 公式）预计仍为每表一次重排量级，应使用「本章重编号」。
+   - 33：修复多章节文档从第 2 章起旧编号删不净（残留 `3.1)` 与域导致跳号）及旧编号隐藏书签被删后 REF 引用失效；新增 `bookmarkNamesFromParagraphXml` 从段落 XML 提取隐藏书签。
+   - 34（随 0.2.11 build 1 发布）：修复 33 引入的引用书签错位。对比“正常/异常大文档片段”确认：书签集合在 WPS 上会返回远超编号范围的 `_Ref`（整章，含图/表/标题引用），33 未按文本校验，`readdRefBookmarks` 又无条件删除重建，导致最后一个有引用的公式把整章书签全部抢走（`(1.122)` 63 个、`(3.97)` 79 个）。
+     - `bookmarksInRange` 结果统一经 `filterRefBookmarksByText`：书签文本归一化后必须等于旧编号文本；文本不可读时仅接受唯一候选。
+     - `bookmarkNamesFromParagraphXml` 改为按 `bookmarkStart/End` 的 `w:id` 配对并累计文本，同时填充 `bmTextCache`。
+     - `readdRefBookmarks(..., oldText)` 增加归属校验：同名书签存在但文本不等于该公式旧编号时跳过并记 WARN，不再抢占；跳过项不进入 `repointRefFields` 映射。
+     - 新增日志“候选 N 个，按文本匹配保留 M 个”“文本均不匹配，已全部忽略”。
+     - 说明：build 33 的失败在“正常片段”里已存在（第 1 章 63 个书签早已堆叠），第 3 章重编号只是重复同一故障，并因结尾统一更新 REF 域而让第 1 章旧错位显现。
 
 **已验证 / 待验证**
 - 已验证：build 13 的标题样式恢复；单公式编号、本章/全文重编号等既有路径。
@@ -445,6 +452,7 @@
      - 写号时若书签范围无效或创建后不存在，输出 WARN/FAIL，不再静默；
      - 引用修复前检查新 `EQNUM_NUM_` 书签是否存在，避免改指到不存在的目标。
 - 待验证（0.2.10 build 33）：用干净文档跑「本章重编号」，正文「式(1.5)」等 REF 域在 `更新引用`/`更新域` 后仍能正确显示；日志应出现“重建原生书签”或“域引用修复”，不再出现“新编号书签不存在”。
+- 待验证（0.2.11 build 1）：在“正常大文档片段”对应的原始大文档上重编号第 3 章：每个旧编号的捕获应为 1 个（或出现“候选 N 个，按文本匹配保留 1 个”），不再把整章 79 个书签堆到 `(3.97)`；编号后正文式(3.x)引用正确，图/表/标题引用不受影响。注意：`正常大文档片段.docx` 中第 1 章 `(1.122)` 已堆叠 63 个 `_Ref`，属于 build 33 遗留损坏，build 34 不会自动修复。
 - 未修复（已记录）：大规模文档第二个带公式章节起，「本章重编号」后编号表格可能残留公式编辑框（表格内仍有 OMath），复现耗时较长，规律待查；已确认 `异常大文档片段.docx` 是旧版本产物，右栏编号整体落在 7 个 `m:oMath` 里。
 - 待验证（0.2.10 build 27）：对混合文档跑“全文重编号”，本工具已生成的编号表应逐条打印“已是本工具编号表，跳过”，不再出现这些表的“排版/写号”分项；结束时统一更新一次编号域，编号与引用正确。
 - 待决（build 23 之后）：大文档宽度写入仍约 10 秒（WPS 整篇重排），XML 建表已排除。可选：①接受每次编号一次重排；②改“制表位 + 右对齐编号”的无表格版式；③先测小文档与批量，确认耗时与文档规模的关系再定。

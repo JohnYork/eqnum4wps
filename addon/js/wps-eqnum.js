@@ -53,6 +53,11 @@ var state = {
   messages: []
 };
 
+// 书签文本缓存：WPS 的书签集合可能返回远超编号范围的隐藏书签，
+// 捕获旧编号书签时必须校验“书签文本 == 旧编号文本”，否则会把整章
+// 的 _Ref 书签当成当前编号的，重建时逐个抢占，导致正文引用错位。
+var bmTextCache = {};
+
 function consoleLog(s) {
   try {
     if (typeof console !== "undefined" && console && console.log) console.log(s);
@@ -1342,6 +1347,7 @@ function chapterBounds(doc, curPara) {
 function collectFormulas(doc, options) {
   options = options || {};
   section("扫描公式");
+  bmTextCache = {};
 
   var total = 0;
   var tr = run(function () { return doc.Paragraphs.Count; });
@@ -1460,21 +1466,17 @@ function collectFormulas(doc, options) {
     var mixed = formulaMixed(doc, p, om, trail);
 
     // 删号前先记下旧编号上的原生书签（通常是 _RefXXXX），
-    // 删掉编号后这些书签会消失，正文里的 REF 域需要改指到新书签
+    // 删掉编号后这些书签会消失，正文里的 REF 域需要改指到新书签。
+    // 注意：WPS 的书签集合可能把整章/整段的隐藏书签都算进来，
+    // 必须按“书签文本 == 旧编号文本”过滤，否则会抢走别的公式的引用。
     var oldRefBms = [];
     try {
       var trs = Number(trail.range.Start);
       var tre = Number(trail.range.End);
-      oldRefBms = bookmarksInRange(doc, trs, tre);
-      if (oldRefBms.length === 0) {
-        // WPS 可能屏蔽以下划线开头的隐藏书签（_RefXXXX），再从句子的 XML 里找一次
-        try {
-          var npForBm = trail.sameParagraph
-            ? doc.Range(trs, trs).Paragraphs.Item(1)
-            : trail.range.Paragraphs.Item(1);
-          oldRefBms = bookmarkNamesFromParagraphXml(npForBm);
-        } catch (eBmX) {}
-      }
+      var npForBm = trail.sameParagraph
+        ? doc.Range(trs, trs).Paragraphs.Item(1)
+        : trail.range.Paragraphs.Item(1);
+      oldRefBms = captureOldRefBookmarks(doc, trs, tre, trail.text, npForBm);
       if (oldRefBms.length > 0) {
         log("INFO", "段 #" + i + " 旧编号 " + trail.text + " 上有原生书签：" + oldRefBms.join(", "));
       }
@@ -2270,8 +2272,8 @@ function updateRefFields(doc, mode) {
 
 // 在新编号上重建旧的原生书签（_RefXXXX），让正文 REF 域无需改写即可继续工作。
 // 这比改写域代码更贴近原生交叉引用的行为：引用仍是原生的 REF 域。
-function readdRefBookmarks(doc, oldNames, newName) {
-  var res = { added: 0, failed: 0, okNames: {}, range: "" };
+function readdRefBookmarks(doc, oldNames, newName, oldText) {
+  var res = { added: 0, failed: 0, skipped: 0, okNames: {}, skippedNames: {}, range: "" };
   if (!oldNames || oldNames.length === 0) return res;
   if (!newName) { res.failed = oldNames.length; return res; }
 
@@ -2293,11 +2295,25 @@ function readdRefBookmarks(doc, oldNames, newName) {
   if (!(ne > ns)) { res.failed = oldNames.length; return res; }
   res.range = ns + ".." + ne;
 
+  var want = normNumberText(oldText);
   for (var i = 0; i < oldNames.length; i++) {
     var nm = oldNames[i];
     try {
-      // 同名书签可能残留（旧段落未删净），先删再建
-      try { if (doc.Bookmarks.Exists(nm)) doc.Bookmarks.Item(nm).Delete(); } catch (eD) {}
+      // 同名书签已存在时先确认归属：文本不是本公式旧编号的，绝不删除重建，
+      // 否则会把别的公式/图表的引用书签抢到当前编号上。
+      var exists = false;
+      try { exists = !!doc.Bookmarks.Exists(nm); } catch (eE) {}
+      if (exists) {
+        var cur = null;
+        try { cur = String(doc.Bookmarks.Item(nm).Range.Text); } catch (eT) {}
+        if (cur === null || !numberTextMatches(cur, want)) {
+          res.skipped++;
+          res.skippedNames[nm] = true;
+          log("WARN", "旧书签 " + nm + " 的文本与当前编号不一致，跳过重建（避免引用错位）");
+          continue;
+        }
+        try { doc.Bookmarks.Item(nm).Delete(); } catch (eD) {}
+      }
       doc.Bookmarks.Add(nm, doc.Range(ns, ne));
       // Add 在部分 WPS 版本上对下划线开头的隐藏书签不生效，必须复核
       var ok = false;
@@ -2322,6 +2338,95 @@ function readdRefBookmarks(doc, oldNames, newName) {
 
 function escapeRegExpStr(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// 归一化编号文本：去掉空白、统一全角括号，用于“书签文本是否等于编号”的比对
+function normNumberText(s) {
+  s = String(s === null || s === undefined ? "" : s);
+  s = s.replace(/[\s\u00A0\u3000]/g, "");
+  s = s.replace(/（/g, "(").replace(/）/g, ")");
+  return s;
+}
+
+// 判断书签文本是否指向某个编号：完全一致，或仅多出很短的前缀标签（如“式(3.97)”）。
+// 不允许长文本包含编号，避免把整段/整章的书签误判成该编号的引用。
+function numberTextMatches(bookmarkText, numberText) {
+  var a = normNumberText(bookmarkText);
+  var b = normNumberText(numberText);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length > b.length && a.length - b.length <= 8 && a.slice(a.length - b.length) === b) return true;
+  return false;
+}
+
+// 读取书签文本并缓存。隐藏 _Ref 书签在部分 WPS 版本上无法通过 Item 访问，
+// 返回 null 时由 XML 兜底填充缓存。
+function cachedBookmarkText(doc, nm) {
+  if (Object.prototype.hasOwnProperty.call(bmTextCache, nm)) return bmTextCache[nm];
+  var t = null;
+  try {
+    var bm = doc.Bookmarks.Item(nm);
+    try { t = String(bm.Range.Text); } catch (e1) {
+      try { t = String(bm.Text); } catch (e2) {}
+    }
+  } catch (e3) {}
+  bmTextCache[nm] = t;
+  return t;
+}
+
+// 只保留文本与旧编号一致的书签；文本不可读时仅接受“唯一候选”，
+// 宁可漏掉也不把别的编号/图表引用书签抢过来。
+function filterRefBookmarksByText(doc, names, expected) {
+  var hit = [];
+  var unknown = [];
+  var seen = {};
+  for (var i = 0; i < names.length; i++) {
+    var nm = names[i];
+    if (!nm || seen[nm]) continue;
+    if (nm.indexOf("EQNUM_") === 0) continue;
+    if (nm === "_GoBack" || nm.indexOf("_Toc") === 0) continue;
+    seen[nm] = true;
+    var t = cachedBookmarkText(doc, nm);
+    if (t === null) { unknown.push(nm); continue; }
+    if (numberTextMatches(t, expected)) hit.push(nm);
+  }
+  if (hit.length > 0) return hit;
+  if (unknown.length === 1) return unknown;
+  return [];
+}
+
+// 捕获旧编号上的原生书签：先按范围取候选，再按文本筛选；
+// 隐藏书签取不到时用段落 XML 补全文本后重新筛选。
+function captureOldRefBookmarks(doc, start, end, oldText, paraForXml) {
+  var cand = [];
+  try { cand = bookmarksInRange(doc, start, end); } catch (e0) {}
+  var hit = filterRefBookmarksByText(doc, cand, oldText);
+
+  if (hit.length === 0) {
+    var xmlNames = [];
+    try { xmlNames = bookmarkNamesFromParagraphXml(paraForXml); } catch (e1) {}
+    if (xmlNames.length > 0) {
+      var merged = cand.slice(0);
+      for (var k = 0; k < xmlNames.length; k++) {
+        if (merged.indexOf(xmlNames[k]) < 0) merged.push(xmlNames[k]);
+      }
+      cand = merged;
+      hit = filterRefBookmarksByText(doc, cand, oldText);
+    }
+  }
+
+  if (hit.length === 0) {
+    if (cand.length > 0) {
+      log("WARN", "旧编号 " + oldText + " 有 " + cand.length +
+        " 个候选书签，但文本均不匹配，已全部忽略（避免引用错位）");
+    }
+    return [];
+  }
+  if (cand.length > hit.length) {
+    log("INFO", "旧编号 " + oldText + " 书签候选 " + cand.length +
+      " 个，按文本匹配保留 " + hit.length + " 个");
+  }
+  return hit;
 }
 
 // 收集与 [start, end) 重叠的书签，排除本工具自己的 EQNUM_ 书签。
@@ -2448,16 +2553,50 @@ function bookmarkNamesFromParagraphXml(p) {
   }
   if (!xml) return out;
 
+  function decode(s) {
+    return String(s).replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+      .replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+  }
+
   var seen = {};
-  var re = /<(?:[A-Za-z0-9_.-]+:)?bookmarkStart\b[^>]*?\b(?:[A-Za-z0-9_.-]+:)?name\s*=\s*"([^"]+)"/g;
+  var open = {};
+  // 依次匹配书签开始、书签结束、文本节点；文本节点会累加到所有已打开的书签上，
+  // 这样能算出每个书签真正包住的文字，用于和旧编号比对。
+  var re = /<[^>]*\bbookmarkStart\b[^>]*>|<[^>]*\bbookmarkEnd\b[^>]*>|<[A-Za-z0-9_.-]*:?t(?:\s[^>]*)?>([\s\S]*?)<\/[A-Za-z0-9_.-]*:?t>/g;
   var m;
   while ((m = re.exec(xml))) {
-    var nm = m[1];
-    if (!nm || seen[nm]) continue;
-    if (nm.indexOf("EQNUM_") === 0) continue;
-    if (nm === "_GoBack" || nm.indexOf("_Toc") === 0) continue;
-    seen[nm] = true;
-    out.push(nm);
+    if (m[1] !== undefined) {
+      var tx = decode(m[1]);
+      for (var k in open) {
+        if (Object.prototype.hasOwnProperty.call(open, k)) open[k].text += tx;
+      }
+      continue;
+    }
+
+    var tag = m[0];
+    if (/\bbookmarkStart\b/.test(tag)) {
+      var idM = /\b(?:[A-Za-z0-9_.-]+:)?id\s*=\s*"([^"]*)"/.exec(tag);
+      var nmM = /\b(?:[A-Za-z0-9_.-]+:)?name\s*=\s*"([^"]*)"/.exec(tag);
+      if (idM && nmM) open[idM[1]] = { name: nmM[1], text: "" };
+    } else if (/\bbookmarkEnd\b/.test(tag)) {
+      var endM = /\b(?:[A-Za-z0-9_.-]+:)?id\s*=\s*"([^"]*)"/.exec(tag);
+      if (!endM) continue;
+      var o = open[endM[1]];
+      if (!o) continue;
+      delete open[endM[1]];
+      var nm = String(o.name || "");
+      if (!nm || nm.indexOf("EQNUM_") === 0) continue;
+      // 缓存书签文本，供上层按“文本 == 旧编号”筛选。
+      // API 对隐藏书签可能返回空串，XML 里的文本更可靠，允许覆盖空值。
+      if (!Object.prototype.hasOwnProperty.call(bmTextCache, nm) ||
+          bmTextCache[nm] === null || bmTextCache[nm] === "") {
+        bmTextCache[nm] = o.text;
+      }
+      if (nm === "_GoBack" || nm.indexOf("_Toc") === 0) continue;
+      if (seen[nm]) continue;
+      seen[nm] = true;
+      out.push(nm);
+    }
   }
   return out;
 }
@@ -2962,11 +3101,12 @@ async function renumberAll(doc, collected, options) {
       }
 
       // 首选：在新编号上重建同名原生书签，正文引用无需改写
-      var rr = readdRefBookmarks(doc, fe.oldRefBms, fe.bookmarkName);
+      var rr = readdRefBookmarks(doc, fe.oldRefBms, fe.bookmarkName, fe.trailing);
       readded += rr.added;
 
       for (var rbi = 0; rbi < fe.oldRefBms.length; rbi++) {
         var onm = fe.oldRefBms[rbi];
+        if (rr.skippedNames[onm]) continue;   // 不属于该编号，不能改指
         if (rr.okNames[onm]) continue;   // 已重建，保留原生引用
         refBmMap[onm] = fe.bookmarkName;
         refBmMapped++;
@@ -3430,6 +3570,7 @@ function runCurrentInner(doc) {
   var paraIndex = -1;
   var oldTrailText = "";
   var oldRefBms = [];
+  bmTextCache = {};
   try { paraIndex = Number(doc.Range(0, p.Range.Start).Paragraphs.Count) + 1; } catch (eIdx) {}
 
   if (paraIndex > 0) {
@@ -3438,14 +3579,9 @@ function runCurrentInner(doc) {
       oldTrailText = (trail.text || "").replace(/^\s+|\s+$/g, "");
       // 删号前先记下旧编号上的原生书签，删完就找不回来了
       try {
-        oldRefBms = bookmarksInRange(doc,
-          Number(trail.range.Start), Number(trail.range.End));
-        if (oldRefBms.length === 0) {
-          try {
-            oldRefBms = bookmarkNamesFromParagraphXml(
-              trail.range.Paragraphs.Item(1));
-          } catch (eBmX2) {}
-        }
+        oldRefBms = captureOldRefBookmarks(doc,
+          Number(trail.range.Start), Number(trail.range.End), trail.text,
+          trail.range.Paragraphs.Item(1));
         if (oldRefBms.length > 0) {
           log("INFO", "当前公式旧编号 " + oldTrailText +
             " 上有原生书签：" + oldRefBms.join(", "));
@@ -3531,12 +3667,13 @@ function runCurrentInner(doc) {
   // —— 旧编号引用处理：域引用靠重建同名书签修好，纯文本引用不替换 ——
   var needRepoint = [];
   if (oldRefBms.length > 0) {
-    var rrSingle = readdRefBookmarks(doc, oldRefBms, name);
+    var rrSingle = readdRefBookmarks(doc, oldRefBms, name, oldTrailText);
     if (rrSingle.added > 0) {
       log("INFO", "单公式：在新编号上重建原生书签 " + rrSingle.added +
         " 个，范围 " + rrSingle.range);
     }
     for (var rbk = 0; rbk < oldRefBms.length; rbk++) {
+      if (rrSingle.skippedNames[oldRefBms[rbk]]) continue;
       if (!rrSingle.okNames[oldRefBms[rbk]]) needRepoint.push(oldRefBms[rbk]);
     }
   }
@@ -3709,7 +3846,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-12-07-v78（功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；修复多章节文档旧编号删除不净、旧编号隐藏书签导致引用失效）");
+  log("INFO", "EQNUM 版本：2026-12-12-v80（0.2.11 build 1；功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；旧编号书签按文本校验，修复引用书签错位）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();
