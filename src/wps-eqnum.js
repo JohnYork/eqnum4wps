@@ -41,6 +41,7 @@ var CFG = {
   start: 1,
   refPrefix: "式",
   refreshRefs: "ours",  // all | ours | none
+  anchorOn: false,      // 是否在本次第一个待编号公式上写 \r 起始锚点
   sub: 0,               // v1 仅保存，不启用
   subStyle: "alpha"
 };
@@ -197,6 +198,45 @@ function popupAlert(msg) {
     try { a(String(msg)); return; } catch (e1) {}
   }
   try { alert(msg); } catch (e2) {}
+}
+
+// 必须让用户真正选择的确认：起始锚点会改变编号计数方式，不能用 shim 的
+// “点击即确认”模拟，否则用户没有取消的机会。
+function popupConfirm(msg, title) {
+  var c = null;
+  try {
+    if (typeof window !== "undefined" && window && typeof window.__EQNUM_NATIVE_CONFIRM === "function") {
+      c = window.__EQNUM_NATIVE_CONFIRM;
+    }
+  } catch (e0) {}
+  if (c) {
+    try { return !!c(String(msg)); } catch (e1) {}
+  }
+  return askConfirm(msg, title);
+}
+
+// 连续模式下，只有在用户勾选「编号重置于」时才写 \r 锚点；
+// 按章模式由 STYLEREF/SEQ \s 控制，不写锚点。
+function confirmAnchorStart(kind) {
+  if (CFG.mode !== "continuous" || !CFG.anchorOn) return true;
+
+  var msg;
+  if (kind === "current") {
+    msg = "即将把该公式编号设为 " + CFG.start + "，并从 " + CFG.start +
+      " 重新开始计数；该公式之后的编号将以 " + CFG.start + " 为起点。\r\r" +
+      "写入后，在该公式前再插入公式不会自动递增。\r\r" +
+      "点“确定”继续，点“取消”放弃。";
+  } else {
+    msg = "将从编号 " + CFG.start + " 开始重新编号公式：锚点写在本次第一个待编号公式上，" +
+      "已有编号表跳过。\r\r写入后，在该公式前再插入公式不会自动递增。\r\r" +
+      "点“确定”继续，点“取消”放弃。";
+  }
+
+  if (!popupConfirm(msg, "EQNUM 起始编号")) {
+    log("WARN", "用户取消：不写入起始锚点");
+    return false;
+  }
+  return true;
 }
 
 // 进度回调：加载项面板注册了 window.EQNUM_PROGRESS 时实时更新进度条；
@@ -489,6 +529,72 @@ function findTrailingNumber(doc, p, om, paraIndex) {
   }
 
   return { found: false };
+}
+
+// 读取编号范围里域代码的 \r N（从 N 重新开始计数）。
+// 用于「编号当前公式」：未勾选「编号重置于」却要重写带 \r 的旧编号时，
+// 必须先把“改为连续递增”这件事告诉用户。没有 \r 或读不到时返回 0。
+function readRestartFromRange(rng) {
+  if (!rng) return 0;
+  var cnt = 0;
+  try { cnt = Number(rng.Fields.Count); } catch (e0) { return 0; }
+  for (var i = 1; i <= cnt; i++) {
+    var code = "";
+    try {
+      var f = rng.Fields.Item(i);
+      code = String(f.Code.Text);
+    } catch (e1) {
+      try { code = String(rng.Fields.Item(i).Code); } catch (e2) { continue; }
+    }
+    var m = code.match(/\\r\s*(\d+)/);
+    if (m) {
+      var n = Number(m[1]);
+      if (n >= 1) return n;
+    }
+  }
+  return 0;
+}
+
+// 本工具已编号的表：原地改写右栏 SEQ 域代码。
+// startValue > 0 → 从 N 重新开始（写 \r N）；0 → 连续递增（去掉 \r）。
+// 表格、书签、引用关系都保持原样，不重建编号单元格。
+function setNumberRestartInCell(doc, table, startValue) {
+  var cell = null;
+  try { cell = table.Cell(1, 2); } catch (e0) { return false; }
+
+  var fields = null;
+  try { fields = cell.Range.Fields; } catch (e1) { return false; }
+  var cnt = 0;
+  try { cnt = Number(fields.Count); } catch (e2) { return false; }
+
+  for (var i = 1; i <= cnt; i++) {
+    var f = null;
+    try { f = fields.Item(i); } catch (e3) { continue; }
+
+    var code = "";
+    try { code = String(f.Code.Text); } catch (e4) {
+      try { code = String(f.Code); } catch (e5) { continue; }
+    }
+    if (!/SEQ/i.test(code)) continue;
+
+    var restart = Number(startValue);
+    var newCode = " SEQ 公式 " +
+      (restart > 0 ? "\\r " + restart + " " : "") +
+      "\\* ARABIC ";
+
+    var wr = run(function () { f.Code.Text = newCode; return true; });
+    if (!wr.ok) {
+      log("WARN", "改写编号域代码失败：" + wr.error);
+      return false;
+    }
+    var ur = run(function () { f.Update(); return true; });
+    if (!ur.ok) log("WARN", "更新编号域失败：" + ur.error);
+    log("INFO", "该公式编号已改为" +
+      (restart > 0 ? ("从 " + restart + " 重新开始") : "连续递增") +
+      "（原域代码：" + clip(code, 60) + "）");
+    return true;
+  }
+  return false;
 }
 
 // 公式前后是否还有可见正文（旧编号不算正文）
@@ -964,18 +1070,26 @@ function writeProp(name, value) {
   return r2.ok;
 }
 
+function readAnchorOn() {
+  var v = "";
+  try { v = String(Application.PluginStorage.getItem("EQNUM_ANCHOR_ON")); } catch (e) {}
+  return v === "1";
+}
+
 function loadConfig() {
   var m = readProp("EQNUM_MODE", CFG.mode);
   CFG.mode = (m === "continuous") ? "continuous" : "chapter";
   CFG.level = readProp("EQNUM_LEVEL", "1") === "2" ? 2 : 1;
   CFG.start = Number(readProp("EQNUM_START", "1"));
   if (!(CFG.start >= 1)) CFG.start = 1;
+  CFG.anchorOn = readAnchorOn();
   CFG.refPrefix = readProp("EQNUM_REF_PREFIX", "式");
   var rr = readProp("EQNUM_REFRESH_REFS", "ours");
   CFG.refreshRefs = (rr === "all" || rr === "none") ? rr : "ours";
   CFG.sub = readProp("EQNUM_SUB", "0") === "1" ? 1 : 0;
   CFG.subStyle = readProp("EQNUM_SUB_STYLE", "alpha");
   applyConfigOverride();
+  if (CFG.mode === "chapter") CFG.anchorOn = false;
 }
 
 // 面板保存设置到 A 文档、操作却发生在 B 文档时，两者会不一致。
@@ -999,9 +1113,11 @@ function applyConfigOverride() {
   if (o.refreshRefs === "all" || o.refreshRefs === "ours" || o.refreshRefs === "none") {
     CFG.refreshRefs = o.refreshRefs;
   }
+  if (typeof o.anchorOn === "boolean") CFG.anchorOn = o.anchorOn;
 
   log("INFO", "本次使用面板设置：模式=" + (CFG.mode === "chapter" ? "按章" : "连续") +
     "，层级=" + CFG.level + "，起始值=" + CFG.start +
+    (CFG.anchorOn ? "（写入起始锚点）" : "（不写起始锚点）") +
     "，引用前缀=" + (CFG.refPrefix || "（无）") + "，刷新引用=" + CFG.refreshRefs);
 }
 
@@ -2909,19 +3025,25 @@ async function renumberAll(doc, collected, options) {
     if (allBms[b].text.length > maxChars) maxChars = allBms[b].text.length;
   }
 
-  // 连续模式只需在全文第一个公式上重置计数。若第一个公式已是本工具的编号表，
-  // 它会被跳过、无法承载 \r，强行在后面的公式上重置会造成重复编号，故只给日志。
-  if (CFG.mode === "continuous" && !options.scopeChapter && list.length > 0) {
+  // 连续模式默认不写 \r，编号自然接着前文递增；
+  // 只有用户勾选「编号重置于」时，才在本次第一个“待编号”公式上写 \r N。
+  // 前面已有的编号表会被跳过，锚点不会落在它们上面。
+  if (CFG.mode === "continuous" && CFG.anchorOn && list.length > 0) {
     var firstPlain = -1;
     for (var si = 0; si < list.length; si++) {
       if (list[si].kind !== "table") { firstPlain = si; break; }
     }
-    if (firstPlain === 0) {
-      list[0].startValue = CFG.start;
-    } else if (firstPlain > 0 && Number(CFG.start) > 1) {
-      log("WARN", "连续模式：文档前部已有本工具生成的编号表（跳过），起始值 " +
-        CFG.start + " 无法生效，本次沿用现有计数");
+    if (firstPlain < 0) {
+      popupAlert("本次编号范围内没有待编号的公式，起始编号 " + CFG.start + " 未生效。");
+      log("WARN", "起始编号：范围内没有待编号公式，已取消");
+      return { ok: false, cancelled: true, count: 0, failed: 0, refs: 0 };
     }
+    if (!confirmAnchorStart("batch")) {
+      return { ok: false, cancelled: true, count: 0, failed: 0, refs: 0 };
+    }
+    list[firstPlain].startValue = CFG.start;
+    log("INFO", "起始锚点：将写在本次第一个待编号公式上（列表第 " +
+      (firstPlain + 1) + " 项），起始值 " + CFG.start);
   }
 
   // —— 旧编号引用：域引用由新编号上的同名书签自动修复 ——
@@ -2949,8 +3071,10 @@ async function renumberAll(doc, collected, options) {
     "，刷新引用=" + CFG.refreshRefs + " ===");
   if (CFG.mode === "chapter") {
     log("INFO", "章节联动：STYLEREF " + CFG.level + " \\n + SEQ 公式 \\* ARABIC \\s " + CFG.level);
+  } else if (CFG.anchorOn) {
+    log("INFO", "连续编号：SEQ 公式 \\* ARABIC（首个待编号公式写入 \\r " + CFG.start + "）");
   } else {
-    log("INFO", "连续编号：SEQ 公式 \\* ARABIC（首项按起始值重置）");
+    log("INFO", "连续编号：SEQ 公式 \\* ARABIC（不写起始锚点，接着前文递增）");
   }
 
   var oldScreen = true;
@@ -3397,7 +3521,15 @@ async function runRefresh(doc) {
       if (qc === curChapter) nChap++;
     }
 
-    log("INFO", "第 " + curChapter + " 章候选 " + nChap + " 个，开始重编号（含未编号公式）");
+    // 与「全文重编号」保持一致：本章扫描同样只收集“公式后面已带编号”的公式，
+    // 一个都没有时不再走批量流程，也不弹出“完成：0 个”的误导性汇总。
+    if (nChap === 0) {
+      alert("当前章节没有找到“公式后面带编号”的公式。\r当前规则只重编号已有编号的公式。");
+      return;
+    }
+
+    log("INFO", "第 " + curChapter + " 章候选 " + nChap +
+      " 个（仅公式后已带编号），开始重编号");
     var resScan = await renumberAll(doc, scanned, {
       skipConfirm: true,
       scopeChapter: curChapter,
@@ -3559,12 +3691,67 @@ function runCurrentInner(doc) {
       var b = findBookmark(doc, ours.bookmarkName);
       var txt = "";
       try { if (b) txt = String(b.Range.Text).replace(/[\r\u0007]/g, ""); } catch (e6) {}
+
+      // 本工具已编号的公式，按“编号是否含 \r”与「编号重置于」是否勾选判断：
+      // 1) 已勾选 → 询问是否改为从当前起始编号重新开始（无论原来是否含 \r）；
+      // 2) 未勾选且含 \r → 询问是否退回连续编号；
+      // 3) 其余情况 → 只提示已编号。
+      // 两种改写都只动右栏 SEQ 域代码，保留表格、书签与引用关系。
+      var cellRng = null;
+      try { cellRng = ours.table.Cell(1, 2).Range; } catch (eCR) {}
+      var oldRestart = (CFG.mode === "continuous") ? readRestartFromRange(cellRng) : 0;
+      var sinceBm = -1;
+      try { sinceBm = b ? Number(b.Range.Start) : -1; } catch (eSB) {}
+
+      if (CFG.mode === "continuous" && CFG.anchorOn) {
+        var nmsg = (oldRestart > 0)
+          ? ("该公式当前编号从 " + oldRestart + " 重新开始（\\r " + oldRestart + "）。\r\r" +
+             "本次已勾选「编号重置于」，是否改为从 " + CFG.start + " 重新开始编号？\r\r" +
+             "确认后其后的公式编号会随之变化。\r\r点“确定”继续，点“取消”放弃。")
+          : ("该公式当前为连续编号。\r\r" +
+             "本次已勾选「编号重置于」，是否让该公式从 " + CFG.start + " 重新开始编号？\r\r" +
+             "确认后其后的公式编号会随之变化。\r\r点“确定”继续，点“取消”放弃。");
+        if (!popupConfirm(nmsg, "EQNUM 编号当前")) {
+          log("WARN", "用户取消：不把该公式改为从 " + CFG.start + " 重新开始");
+          return;
+        }
+        if (!setNumberRestartInCell(doc, ours.table, CFG.start)) {
+          alert("改写该公式编号失败，请查看宏日志。");
+          return;
+        }
+        updateOurSeqFields(doc, sinceBm);
+        alert("已把该公式编号改为从 " + CFG.start +
+          " 重新开始。\r其后的公式编号已更新，正文引用请按需刷新。");
+        return;
+      }
+
+      if (CFG.mode === "continuous" && oldRestart > 0) {
+        var cmsg2 = "该公式当前编号从 " + oldRestart + " 重新开始（\\r " + oldRestart + "）。\r\r" +
+          "本次未勾选「编号重置于」，是否改为随前文连续编号？\r\r" +
+          "确认后该公式不再从 " + oldRestart + " 重启，其后的公式编号会随之变化。\r\r" +
+          "点“确定”继续，点“取消”放弃。";
+        if (!popupConfirm(cmsg2, "EQNUM 编号当前")) {
+          log("WARN", "用户取消：保留该公式的 \\r " + oldRestart);
+          return;
+        }
+        if (!setNumberRestartInCell(doc, ours.table, 0)) {
+          alert("改写该公式编号失败，请查看宏日志。");
+          return;
+        }
+        updateOurSeqFields(doc, sinceBm);
+        alert("已把该公式编号改为连续递增。\r其后的公式编号已更新，正文引用请按需刷新。");
+        return;
+      }
+
       alert("该公式已编号：" + txt + "\r书签：" + ours.bookmarkName);
     } else {
       alert("该公式位于表格内，第一版暂不处理");
     }
     return;
   }
+
+  // 勾选「编号重置于」时，必须在删除旧编号、建表之前确认
+  if (!confirmAnchorStart("current")) return;
 
   // 删除公式后面已有的旧编号（同段或后续段落，不跨分页/分节符）
   var paraIndex = -1;
@@ -3577,6 +3764,22 @@ function runCurrentInner(doc) {
     var trail = findTrailingNumber(doc, p, target, paraIndex);
     if (trail.found && trail.range) {
       oldTrailText = (trail.text || "").replace(/^\s+|\s+$/g, "");
+
+      // 未勾选「编号重置于」时，旧编号里的 \r N 会在重写后消失，
+      // 该公式随即改为连续递增，后面的编号也会跟着变，必须先告知用户。
+      if (CFG.mode === "continuous" && !CFG.anchorOn) {
+        var oldRestart = readRestartFromRange(trail.range);
+        if (oldRestart > 0) {
+          log("INFO", "当前公式旧编号含 \\r " + oldRestart + "（从 " + oldRestart + " 重新开始）");
+          var cmsg = "该公式原有编号从 " + oldRestart + " 重新开始（\\r " + oldRestart + "）。\r\r" +
+            "本次未勾选「编号重置于」，确认后该公式将改为连续递增，" +
+            "其后的公式编号会随之变化。\r\r点“确定”继续，点“取消”放弃。";
+          if (!popupConfirm(cmsg, "EQNUM 编号当前")) {
+            log("WARN", "用户取消：不把 \\r " + oldRestart + " 改为连续编号");
+            return;
+          }
+        }
+      }
       // 删号前先记下旧编号上的原生书签，删完就找不回来了
       try {
         oldRefBms = captureOldRefBookmarks(doc,
@@ -3639,7 +3842,7 @@ function runCurrentInner(doc) {
   var nextId = maxBookmarkId(doc) + 1;
   var name = makeBookmarkName(nextId);
   var startValue = 0;
-  if (CFG.mode === "continuous" && listOurBookmarks(doc).length === 0) {
+  if (CFG.mode === "continuous" && CFG.anchorOn) {
     startValue = CFG.start;
   }
   var field = writeNumberCell(doc, table, name, CFG.level, startValue);
@@ -3846,7 +4049,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-12-12-v80（0.2.11 build 1；功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；旧编号书签按文本校验，修复引用书签错位）");
+  log("INFO", "EQNUM 版本：2026-12-13-v85（0.2.11 build 6；功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；旧编号书签按文本校验，修复引用书签错位；连续模式起始锚点改为手动勾选；编号当前公式按勾选状态与 \\r 情况询问后原地改写已编号公式；本章重编号无候选提示与全文一致）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();

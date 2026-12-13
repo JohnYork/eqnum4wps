@@ -45,6 +45,12 @@
       flex: 1; height: 26px; padding: 0 6px; border: 1px solid #ccc; border-radius: 3px;
       font-size: 12px; background: #fff; color: #222;
     }
+    .row input[type=number]:disabled { background: #f2f2f2; color: #999; border-color: #ddd; }
+    .anchor-row { margin-bottom: 8px; }
+    .anchor-row label.anchor-label {
+      width: 96px; display: flex; align-items: center; gap: 4px; cursor: pointer;
+    }
+    .anchor-row label.anchor-label input { margin: 0; }
 
     /* ---------- 竖排等宽按钮 ---------- */
     .btnstack { display: flex; flex-direction: column; gap: 6px; }
@@ -134,10 +140,6 @@
         </select>
       </div>
       <div class="row">
-        <label>起始值</label>
-        <input type="number" id="inpStart" min="1" step="1" value="1">
-      </div>
-      <div class="row">
         <label>引用前缀</label>
         <input type="text" id="inpRefPrefix" value="式">
       </div>
@@ -156,6 +158,13 @@
   <!-- ========== 运行区 ========== -->
   <div class="sec">
     <div class="sec-title">运行</div>
+
+    <div class="row anchor-row">
+      <label class="anchor-label" for="chkAnchor">
+        <input type="checkbox" id="chkAnchor">编号重置于
+      </label>
+      <input type="number" id="inpStart" min="1" step="1" value="1" disabled>
+    </div>
 
     <div class="btnstack">
       <button id="btnCurrent">编号当前公式</button>

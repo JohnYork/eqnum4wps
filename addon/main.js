@@ -7,7 +7,7 @@
  */
 
 var EQNUM_ADDON_VERSION = "0.2.11";
-var EQNUM_ADDON_BUILD = 1;
+var EQNUM_ADDON_BUILD = 6;
 var g_ribbonUI = null;
 
 // 诊断：每个功能区回调都先 alert 一下，便于定位问题（稳定后关闭）
@@ -33,6 +33,8 @@ function OnAddinLoad(ribbonUI) {
     // 清掉上次异常退出可能残留的互斥标记与待执行动作
     try { window.Application.PluginStorage.setItem("EQNUM_RUNNING", ""); } catch (e4) {}
     try { window.Application.PluginStorage.setItem("EQNUM_ACTION", ""); } catch (e5) {}
+    // 「编号重置于」只在本次会话内保持勾选，WPS 每次启动都回到未选中
+    try { window.Application.PluginStorage.setItem("EQNUM_ANCHOR_ON", "0"); } catch (e6) {}
     try { console.log("[EQNUM] 加载项已载入，版本 " + EQNUM_ADDON_VERSION + " build " + EQNUM_ADDON_BUILD + "，路径 " + GetUrlPath()); } catch (e3) {}
     // 加载时就把面板页面建好（隐藏），功能区按钮点下即可执行，不必等第一次显示
     eqnumPreloadPanel();

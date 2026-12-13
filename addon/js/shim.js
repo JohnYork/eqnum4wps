@@ -30,6 +30,12 @@ var EQNUM_NATIVE_ALERT = null;
 try { EQNUM_NATIVE_ALERT = window.alert ? window.alert.bind(window) : null; } catch (eNA) {}
 window.__EQNUM_NATIVE_ALERT = EQNUM_NATIVE_ALERT;
 
+// 同样保留原生 confirm：写入起始锚点前的确认必须真正阻塞并让用户选择，
+// 不能被下面的“点击即确认”模拟覆盖。
+var EQNUM_NATIVE_CONFIRM = null;
+try { EQNUM_NATIVE_CONFIRM = window.confirm ? window.confirm.bind(window) : null; } catch (eNC) {}
+window.__EQNUM_NATIVE_CONFIRM = EQNUM_NATIVE_CONFIRM;
+
 // 面板里用队列回答宏的 InputBox 询问
 window.__EQNUM_INPUT_QUEUE = [];
 

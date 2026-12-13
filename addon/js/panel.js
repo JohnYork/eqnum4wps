@@ -8,7 +8,7 @@
  */
 
 var EQNUM_PANEL_VERSION = "0.2.11";
-var EQNUM_PANEL_BUILD = 1;
+var EQNUM_PANEL_BUILD = 6;
 var MAX_LOG_LINES = 1500;
 var g_busy = false;
 var g_progText = "";
@@ -260,6 +260,36 @@ function applyDefaults(gap) {
   var sel = $("selGap");
   if (sel) sel.value = "50";
   window.EQNUM_UI_GAP = (gap >= 0) ? gap : 50;
+  updateAnchorEnabled();
+}
+
+// 「编号重置于」状态只在本会话内通过 PluginStorage 共享给加载项页面，
+// 不写入文档；WPS 启动时由 main.js 重置为未选中。
+function saveAnchorState() {
+  var c = $("chkAnchor");
+  try {
+    window.Application.PluginStorage.setItem("EQNUM_ANCHOR_ON", (c && c.checked) ? "1" : "0");
+  } catch (e) {}
+}
+
+function updateAnchorEnabled() {
+  var c = $("chkAnchor");
+  var s = $("inpStart");
+  var m = $("selMode");
+  if (!c || !s) return;
+  var continuous = m ? (m.value !== "chapter") : true;
+  c.disabled = !continuous;
+  s.disabled = !continuous || !c.checked;
+}
+
+function loadAnchorState() {
+  var on = false;
+  try {
+    on = String(window.Application.PluginStorage.getItem("EQNUM_ANCHOR_ON")) === "1";
+  } catch (e) {}
+  var c = $("chkAnchor");
+  if (c) c.checked = on;
+  updateAnchorEnabled();
 }
 
 // 需要用户注意的提示：写日志并展开日志抽屉，避免消息藏在折叠区里
@@ -317,6 +347,7 @@ function loadSettings() {
     sel.value = found ? String(g) : "50";
   }
   window.EQNUM_UI_GAP = currentGap();
+  updateAnchorEnabled();
 }
 
 // 把界面上的设置写入当前文档（任何一项被修改后立即调用）
@@ -386,6 +417,8 @@ function uiSettings() {
   if (p) o.refPrefix = String(p.value);
   var r = $("selRefreshRefs");
   if (r) o.refreshRefs = r.value;
+  var c = $("chkAnchor");
+  o.anchorOn = !!(c && c.checked && (!m || m.value !== "chapter"));
   return o;
 }
 
@@ -536,13 +569,22 @@ function bind() {
   };
 
   // 设置项改动后立即写入当前文档，不再需要「保存 / 重新读取」按钮
-  $("selMode").onchange = persistSettings;
+  $("selMode").onchange = function () {
+    persistSettings();
+    updateAnchorEnabled();
+  };
   $("selLevel").onchange = persistSettings;
   $("selRefreshRefs").onchange = persistSettings;
   $("inpStart").onchange = persistSettings;
   $("inpRefPrefix").onchange = persistSettings;
   $("inpStart").oninput = debouncePersist;
   $("inpRefPrefix").oninput = debouncePersist;
+
+  // 复选框只改变本次编号是否写入 \r 锚点；起始值仍走 EQNUM_START
+  $("chkAnchor").onchange = function () {
+    saveAnchorState();
+    updateAnchorEnabled();
+  };
 }
 
 // 当前下拉框选中的界面响应间隔（毫秒）
@@ -585,6 +627,7 @@ function init() {
   bind();
   g_docKey = docKeyOf(uiDoc());
 
+  loadAnchorState();
   refreshDocInfo();
   loadSettings();
   refreshStats();
