@@ -6,7 +6,7 @@
  * 不显示面板；只有「编号设置」显示面板，面板负责设置、统计与日志。
  */
 
-var EQNUM_ADDON_VERSION = "0.2.11";
+var EQNUM_ADDON_VERSION = "0.2.12";
 var EQNUM_ADDON_BUILD = 6;
 var g_ribbonUI = null;
 

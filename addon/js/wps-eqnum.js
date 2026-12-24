@@ -342,6 +342,9 @@ function paragraphHoldsOnlyNumber(p, trail) {
   try {
     if (Number(p.Range.OMaths.Count) > 0) return false;
     if (Number(p.Range.InlineShapes.Count) > 0) return false;
+    // 段落内含分页/分节符时不能整段删除，否则会把分页/分节一起删掉
+    var raw = String(p.Range.Text);
+    if (raw.indexOf("\f") >= 0) return false;
     var ps = Number(p.Range.Start);
     var pe = Number(p.Range.End);
     var rs = Number(trail.range.Start);
@@ -350,6 +353,44 @@ function paragraphHoldsOnlyNumber(p, trail) {
   } catch (e) {
     return false;
   }
+}
+
+// 段落末尾带分页/分节符时，删除编号一侧的全部内容（连同编号域），保留分页/分节符。
+// 仅当分页/分节符是段落标记本身、且标记前只剩空白与编号时执行。
+function deleteNumberSideKeepBreak(doc, p, tag) {
+  var raw = "";
+  try { raw = String(p.Range.Text); } catch (e0) { return false; }
+  var bi = raw.lastIndexOf("\f");
+  if (bi < 0) return false;
+
+  // 段内有独立分页符（不是段落标记）时不做整段清除，避免把分页符一起删掉
+  if (bi !== raw.length - 1) {
+    log("WARN", "编号段落含独立分页符，未自动整段清除");
+    return false;
+  }
+
+  var before = raw.substring(0, bi);
+  if (cleanAllowed(before).length > 0) {
+    log("WARN", "编号段落在分页/分节符前还有其他内容，未自动删除：" + esc(clip(before, 40)));
+    return false;
+  }
+
+  var ps = -1, pe = -1;
+  try {
+    ps = Number(p.Range.Start);
+    pe = Number(p.Range.End);
+  } catch (e1) { return false; }
+  if (!(pe > ps)) return false;
+
+  // 删到段落标记之前：编号、域代码、书签一并清除，段落标记（含分节属性）保留。
+  // 不能用字符数推算结束位置，否则域代码会让删除范围落在域中间，留下残片。
+  var del = run(function () { doc.Range(ps, pe - 1).Delete(); return true; });
+  if (!del.ok) {
+    log("WARN", "删除分页/分节符前的旧编号失败：" + del.error);
+    return false;
+  }
+  log("INFO", "已删除分页/分节符前的旧编号" + (tag || "") + "（保留分页/分节符）");
+  return true;
 }
 
 // 判断段落是否只剩旧编号的残片，例如 "(1.1)" 被删成 "1.1)"
@@ -374,6 +415,12 @@ function stripLeadingAllowed(s) {
 // 只包含空白和 StyleSeparator 等非打印字符
 function onlySeparators(s) {
   return String(s).replace(/[ \t\v\n\r\u00A0\u3000\u001E\u001F\u2028\u2029]/g, "").length === 0;
+}
+
+// 编号之后允许空白/StyleSeparator，也允许分页符/分节符：
+// 编号已经完整找到，后面的分页/分节不影响它属于当前公式。
+function onlySeparatorsAfterNumber(s) {
+  return String(s).replace(/[ \t\v\n\r\f\u00A0\u3000\u001E\u001F\u2028\u2029]/g, "").length === 0;
 }
 
 function matchLeadingNumber(s) {
@@ -408,7 +455,9 @@ function nextParagraphAfter(doc, p) {
 }
 
 // 在公式后面查找“已有编号”。
-// 允许空格、制表符、软换行、硬回车、StyleSeparator；遇到分页/分节符立即停止。
+// 允许空格、制表符、软换行、硬回车、StyleSeparator。
+// 编号**之前**遇到分页/分节符立即停止（编号属于下一分页/分节）；
+// 编号之后的分页/分节符不影响识别（“旧编号 + 分节符”是常见排版）。
 // paraIndex 为扫描时的段落序号，仅在无法用对象定位下一段时兜底，可为 0。
 function findTrailingNumber(doc, p, om, paraIndex) {
   var pos = -1;
@@ -428,24 +477,23 @@ function findTrailingNumber(doc, p, om, paraIndex) {
     } catch (e1) { return { found: false }; }
     if (segEnd < pos) segEnd = pos;
 
-    var fullText = "";
     var segText = "";
-    try { fullText = String(doc.Range(pos, fullEnd).Text); } catch (e2) {}
     try { segText = String(doc.Range(pos, segEnd).Text); } catch (e3) {}
-
-    if (hasPageBreakText(fullText)) return { found: false, blocked: true };
 
     var wsLen = stripLeadingAllowed(segText);
     var rest = segText.substring(wsLen);
     var restPos = pos + wsLen;
 
     if (rest.length > 0) {
+      // 编号前先遇到分页/分节符：这个编号属于下一分页/分节，不能算本公式的
+      if (hasPageBreakText(rest.charAt(0))) return { found: false, blocked: true };
+
       var num = matchLeadingNumber(rest);
       if (!num) return { found: false };
 
-      // 编号后面必须只剩空白/StyleSeparator，否则是“式(1.14)中……”这类正文引用
+      // 编号后面允许空白/分隔符，也允许分页/分节符（旧编号后紧跟分节符）
       var afterNum = rest.substring(num.length);
-      if (!onlySeparators(afterNum)) return { found: false };
+      if (!onlySeparatorsAfterNumber(afterNum)) return { found: false };
 
       return {
         found: true,
@@ -456,6 +504,11 @@ function findTrailingNumber(doc, p, om, paraIndex) {
         nextPara: null
       };
     }
+
+    // 本段没有编号且以分页/分节符结尾：不能跨到下一节/页去借编号
+    var endCh = "";
+    try { endCh = String(doc.Range(fullEnd - 1, fullEnd).Text); } catch (eEnd) {}
+    if (hasPageBreakText(endCh)) return { found: false, blocked: true };
 
     var nextPara = nextParagraphAfter(doc, curPara);
     if (!nextPara && baseIndex > 0) {
@@ -473,7 +526,6 @@ function findTrailingNumber(doc, p, om, paraIndex) {
 
     var ntFull = "";
     try { ntFull = String(doc.Range(ntStart, Number(nextPara.Range.End)).Text); } catch (e7) {}
-    if (hasPageBreakText(ntFull)) return { found: false, blocked: true };
 
     var ntOmCount = 0;
     try { ntOmCount = Number(nextPara.Range.OMaths.Count); } catch (e8) {}
@@ -500,10 +552,14 @@ function findTrailingNumber(doc, p, om, paraIndex) {
 
     var ntWs = stripLeadingAllowed(ntText);
     var ntRest = ntText.substring(ntWs);
+
+    // 编号前有分页/分节符 → 编号属于下一分页/分节
+    if (hasPageBreakText(String(ntRest).charAt(0))) return { found: false, blocked: true };
+
     var ntNum = matchLeadingNumber(ntRest);
     if (ntNum) {
       var ntAfter = ntRest.substring(ntNum.length);
-      if (onlySeparators(ntAfter)) {
+      if (onlySeparatorsAfterNumber(ntAfter)) {
         return {
           found: true,
           text: ntNum,
@@ -519,6 +575,9 @@ function findTrailingNumber(doc, p, om, paraIndex) {
 
     // 下一段有公式/对象但没有前导编号，不能继续往后借用编号
     if (objectStart >= 0) return { found: false };
+
+    // 准备继续往后找：分页/分节符处停止，不跨页/跨节借用编号
+    if (hasPageBreakText(ntFull)) return { found: false, blocked: true };
 
     // 下一段只有空白/StyleSeparator 才继续往后找
     if (!onlySeparators(ntText)) return { found: false };
@@ -1013,13 +1072,58 @@ function hardenSoftBreaksInPara(doc, p) {
   return n;
 }
 
-function getTextWidth(doc) {
-  var r = run(function () {
-    var ps = doc.PageSetup;
-    return Number(ps.PageWidth) - Number(ps.LeftMargin) - Number(ps.RightMargin);
-  });
-  if (r.ok && Number(r.value) > 0) return Number(r.value);
-  return 426.1;
+// 版心宽度。传入 rng（段落/表格范围）时按该范围所在节判断：
+// 分栏节返回单栏栏宽，单栏节仍返回整页版心宽。
+// 不传 rng 时沿用文档默认节，兼容旧调用。
+function getTextWidth(doc, rng) {
+  var ps = null;
+  try {
+    if (rng) ps = rng.Sections.Item(1).PageSetup;
+  } catch (eS0) {}
+  if (!ps) {
+    try { ps = doc.PageSetup; } catch (eS1) {}
+  }
+  if (!ps) return 426.1;
+
+  var full = 0;
+  try {
+    full = Number(ps.PageWidth) - Number(ps.LeftMargin) - Number(ps.RightMargin);
+  } catch (e0) {}
+  if (!(full > 0)) full = 426.1;
+
+  var cols = 1;
+  try { cols = Number(ps.TextColumns.Count); } catch (e1) { cols = 1; }
+  if (!(cols > 1)) return full;
+
+  var colW = 0;
+  try { colW = Number(ps.TextColumns.Width); } catch (e2) {}
+  if (!(colW > 0)) {
+    try { colW = Number(ps.TextColumns.Item(1).Width); } catch (e3) {}
+  }
+  if (!(colW > 0)) {
+    // 栏宽读不到时按“版心宽 - 栏间距”均分兜底
+    try {
+      var sp = Number(ps.TextColumns.Spacing);
+      if (!(sp >= 0)) sp = 0;
+      colW = (full - sp * (cols - 1)) / cols;
+    } catch (e4) {}
+  }
+  if (!(colW > 0)) return full;
+  return colW;
+}
+
+// 文档中是否存在分栏节。批量编号先判断一次：单栏文档保持原来的
+// “一次读取版心宽度、全程复用”，避免给每个公式增加 COM 调用。
+function hasMultiColumn(doc) {
+  try {
+    var secs = doc.Sections;
+    var n = Number(secs.Count);
+    for (var i = 1; i <= n; i++) {
+      var tc = Number(secs.Item(i).PageSetup.TextColumns.Count);
+      if (tc > 1) return true;
+    }
+  } catch (e0) {}
+  return false;
 }
 
 function getBodyFontSize(doc) {
@@ -1028,6 +1132,8 @@ function getBodyFontSize(doc) {
   return 10.5;
 }
 
+// 「适配编号列宽」专用：按最宽编号的字符数估算右栏宽度。
+// 公式编号固定用栏宽 1/8，不走这里。
 function numberWidthFor(maxChars, fontSize) {
   var w = maxChars * fontSize * 0.55 + 8;
   if (w < 32) w = 32;
@@ -1685,10 +1791,10 @@ function clearCell(cell) {
   return !(left > 0);
 }
 
-function applyTableLayout(doc, table, maxChars, layout) {
-  var textWidth = (layout && layout.textWidth > 0) ? layout.textWidth : getTextWidth(doc);
-  var fontSize = (layout && layout.fontSize > 0) ? layout.fontSize : getBodyFontSize(doc);
-  var numWidth = numberWidthFor(maxChars, fontSize);
+function applyTableLayout(doc, table, layout) {
+  var textWidth = (layout && layout.textWidth > 0) ? layout.textWidth : getTextWidth(doc, table.Range);
+  // 编号列固定占栏宽的 1/8，左栏占其余部分
+  var numWidth = Math.round(textWidth / 8 * 100) / 100;
   var leftWidth = Math.round((textWidth - numWidth) * 100) / 100;
 
   run(function () { table.TopPadding = 0; table.BottomPadding = 0; return true; });
@@ -1808,8 +1914,13 @@ function removeOldNumber(doc, trail, label) {
   // 旧编号单独成段：直接删整段，避免域/书签导致只删掉一部分
   if (!trail.sameParagraph) {
     var np0 = numberParagraph();
+    var npRaw = "";
+    try { if (np0) npRaw = String(np0.Range.Text); } catch (eNP1) {}
 
-    if (np0 && (paragraphHoldsOnlyNumber(np0, trail) || paragraphOnlyNumber(np0, trail.text))) {
+    if (np0 && npRaw.indexOf("\f") >= 0) {
+      // 编号段落末尾带分页/分节符：删掉编号一侧的全部内容，保留分页/分节符
+      removedWhole = deleteNumberSideKeepBreak(doc, np0, tag);
+    } else if (np0 && (paragraphHoldsOnlyNumber(np0, trail) || paragraphOnlyNumber(np0, trail.text))) {
       var wp = run(function () { np0.Range.Delete(); return true; });
       if (wp.ok) {
         removedWhole = true;
@@ -3019,12 +3130,6 @@ async function renumberAll(doc, collected, options) {
     if (!list[i].bookmarkName) list[i].bookmarkName = makeBookmarkName(nextId++);
   }
 
-  var maxChars = 10;
-  var allBms = listOurBookmarks(doc);
-  for (var b = 0; b < allBms.length; b++) {
-    if (allBms[b].text.length > maxChars) maxChars = allBms[b].text.length;
-  }
-
   // 连续模式默认不写 \r，编号自然接着前文递增；
   // 只有用户勾选「编号重置于」时，才在本次第一个“待编号”公式上写 \r N。
   // 前面已有的编号表会被跳过，锚点不会落在它们上面。
@@ -3064,11 +3169,16 @@ async function renumberAll(doc, collected, options) {
   var failed = 0;
   var skippedTables = 0;
   var cancelled = false;
-  var layout = { textWidth: getTextWidth(doc), fontSize: getBodyFontSize(doc) };
+  // 分栏文档逐表取栏宽；单栏文档一次读取、全程复用，保持原有性能
+  var docMultiCol = hasMultiColumn(doc);
+  var layout = {
+    textWidth: docMultiCol ? 0 : getTextWidth(doc)
+  };
 
   log("INFO", "=== 全文重编号开始：候选 " + list.length +
     "，模式=" + CFG.mode + "，层级=" + CFG.level +
     "，刷新引用=" + CFG.refreshRefs + " ===");
+  if (docMultiCol) log("INFO", "检测到分栏：表格宽度将按各公式所在栏宽计算");
   if (CFG.mode === "chapter") {
     log("INFO", "章节联动：STYLEREF " + CFG.level + " \\n + SEQ 公式 \\* ARABIC \\s " + CFG.level);
   } else if (CFG.anchorOn) {
@@ -3168,7 +3278,7 @@ async function renumberAll(doc, collected, options) {
 
       status("段 #" + f.para + "：排版");
       log("INFO", "  段 #" + f.para + "：排版开始");
-      applyTableLayout(doc, table, maxChars, layout);
+      applyTableLayout(doc, table, layout);
 
       status("段 #" + f.para + "：写入编号");
       log("INFO", "  段 #" + f.para + "：写号开始");
@@ -3349,12 +3459,52 @@ function runReflowWidths(doc) {
     targets.push(info2);
   }
 
+  // 「适配编号列宽」恢复按最宽编号字符数估算右栏：
+  // 按章模式只统计当前章，全文连续模式统计全文。
+  var scopeNums = listOurBookmarks(doc);
+  var scopeLabel = "全文";
+  if (CFG.mode === "chapter") {
+    scopeLabel = "当前章";
+    var selCh = null;
+    try { selCh = activeSelection(); } catch (eCh0) {}
+    var curP = null;
+    if (selCh) { try { curP = selCh.Range.Paragraphs.Item(1); } catch (eCh1) {} }
+
+    var bnd = curP ? chapterBounds(doc, curP) : null;
+    if (bnd) {
+      var sPos = -1, ePos = -1;
+      try { sPos = Number(doc.Paragraphs.Item(bnd.start).Range.Start); } catch (eCh2) {}
+      try { ePos = Number(doc.Paragraphs.Item(bnd.end).Range.End); } catch (eCh3) {}
+      if (sPos >= 0 && ePos > sPos) {
+        var scoped = [];
+        for (var si = 0; si < scopeNums.length; si++) {
+          if (scopeNums[si].start >= sPos && scopeNums[si].start < ePos) scoped.push(scopeNums[si]);
+        }
+        scopeNums = scoped;
+        log("INFO", "按章模式：最宽编号统计范围限定当前章（段 #" + bnd.start +
+          "–#" + bnd.end + "，编号 " + scoped.length + " 个）");
+      }
+    } else {
+      scopeLabel = "全文（未能确定当前章）";
+      log("WARN", "按章模式：无法确定当前章，最宽编号按全文统计");
+    }
+  } else {
+    log("INFO", "全文连续模式：最宽编号统计范围为全文（编号 " + scopeNums.length + " 个）");
+  }
+
   var maxChars = 0;
-  for (var mi = 0; mi < targets.length; mi++) {
-    var nums = targets[mi].numbers;
-    for (var ni = 0; ni < nums.length; ni++) {
-      var nLen = String(nums[ni].text).length;
-      if (nLen > maxChars) maxChars = nLen;
+  for (var mi = 0; mi < scopeNums.length; mi++) {
+    var nLen = String(scopeNums[mi].text).length;
+    if (nLen > maxChars) maxChars = nLen;
+  }
+  // 兜底：书签列表读不到时用本次目标表格里的编号
+  if (maxChars <= 0) {
+    for (var mi2 = 0; mi2 < targets.length; mi2++) {
+      var nums2 = targets[mi2].numbers;
+      for (var ni2 = 0; ni2 < nums2.length; ni2++) {
+        var nLen2 = String(nums2[ni2].text).length;
+        if (nLen2 > maxChars) maxChars = nLen2;
+      }
     }
   }
   if (maxChars <= 0) {
@@ -3362,30 +3512,32 @@ function runReflowWidths(doc) {
     return;
   }
 
-  var layout = { textWidth: getTextWidth(doc), fontSize: getBodyFontSize(doc) };
-  var numWidth = numberWidthFor(maxChars, layout.fontSize);
-  var leftWidth = Math.round((layout.textWidth - numWidth) * 100) / 100;
+  var numWidth = numberWidthFor(maxChars, getBodyFontSize(doc));
 
   section("适配编号列宽");
   log("INFO", "范围：" + scopeText + "，表格 " + targets.length +
-    " 个，最长编号 " + maxChars + " 个字符");
-  log("INFO", "目标列宽：左 " + leftWidth + " pt，右 " + numWidth + " pt");
+    " 个；最宽编号统计范围：" + scopeLabel + "，最长 " + maxChars + " 个字符");
+  log("INFO", "目标列宽：右 " + numWidth + " pt（按字符数估算），左栏 = 所在栏宽 − 右栏");
 
   var ok = 0;
   var fail = 0;
   for (var ti = 0; ti < targets.length; ti++) {
     var t = targets[ti].table;
     var tnums = targets[ti].numbers;
+    // 分栏节按单栏栏宽，单栏节仍是整页版心宽；右栏用估算宽度
+    var tw = getTextWidth(doc, t.Range);
+    var lw = Math.round((tw - numWidth) * 100) / 100;
     var wr = run(function () {
       t.Cell(1, 2).Width = numWidth;
-      t.Cell(1, 1).Width = leftWidth;
+      t.Cell(1, 1).Width = lw;
       return true;
     });
     if (wr.ok) {
       ok++;
       var label = (tnums.length > 0 ? tnums[0].name : "表格");
       if (tnums.length > 1) label += " 等 " + tnums.length + " 个编号";
-      log("INFO", "  已调整：" + label);
+      log("INFO", "  已调整：" + label + "（左 " + lw + " pt，右 " + numWidth +
+        " pt，栏宽 " + tw + " pt）");
     } else {
       fail++;
       log("WARN", "  调整失败：" + (tnums.length > 0 ? tnums[0].name : "表格") +
@@ -3831,13 +3983,7 @@ function runCurrentInner(doc) {
     return;
   }
 
-  var maxChars = 10;
-  var items = listOurBookmarks(doc);
-  for (var k = 0; k < items.length; k++) {
-    if (items[k].text.length > maxChars) maxChars = items[k].text.length;
-  }
-
-  applyTableLayout(doc, table, maxChars, null);
+  applyTableLayout(doc, table, null);
 
   var nextId = maxBookmarkId(doc) + 1;
   var name = makeBookmarkName(nextId);
@@ -4049,7 +4195,7 @@ async function main() {
   // 加载项页面也会加载本文件，此时没有宏入口传入的 mode，直接返回
   if (typeof mode === "undefined" || !mode) return;
 
-  log("INFO", "EQNUM 版本：2026-12-13-v85（0.2.11 build 6；功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽；旧编号书签按文本校验，修复引用书签错位；连续模式起始锚点改为手动勾选；编号当前公式按勾选状态与 \\r 情况询问后原地改写已编号公式；本章重编号无候选提示与全文一致）");
+  log("INFO", "EQNUM 版本：2026-12-24-v92（0.2.12 build 6；功能区按钮在加载项页面直接执行；统一在公式段落原位建表；重编号跳过本工具已生成的编号表；适配编号列宽恢复按字符估算（按章统计当前章、连续统计全文）；旧编号书签按文本校验，修复引用书签错位；连续模式起始锚点改为手动勾选；编号当前公式按勾选状态与 \\r 情况询问后原地改写已编号公式；本章重编号无候选提示与全文一致；分栏文档按栏宽设置编号表宽度；公式编号右栏固定为栏宽的 1/8；分页/分节符前的旧编号整段清除且保留段落标记）");
 
   if (mode === "settings") {
     var d0 = ensureDocument();
